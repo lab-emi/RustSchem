@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+#
+# RustSchem theme `publication-bw` (`rustschem.theme.v1`). Normative spec: docs/visual-style.md.
+# Monochrome export theme: InkWire/InkBus collapse to #181C24 on pure white; grid hidden. Interactive overlays (selection, ERC/OP badges) are suppressed on export; their tokens are monochrome fallbacks.
+# Colors are `#RRGGBB` or `#RRGGBBAA`; stroke weights are logical paper points
+# (1 pt = 1,000 mgu; 1G = 10,000 mgu = 10 pt). [roles] keys are the `StrokeRole` enum values used
+# by `.rsym` primitives and must reference keys of [colors] and [strokes].
+
+schema = "rustschem.theme.v1"
+name = "publication-bw"
+display_name = "Publication B&W"
+base = "light"
+default = false
+
+[colors]
+canvas_paper     = "#FFFFFF"    # Pure white publication canvas
+grid_minor       = "#EFEFEF"    # Hidden on export ([grid].show = false)
+grid_major       = "#DADADA"    # Hidden on export ([grid].show = false)
+chrome_panel     = "#F4F1EA"    # GUI chrome unchanged from paper-light
+chrome_toolbar   = "#FFFFFF"    # GUI chrome unchanged from paper-light
+chrome_border    = "#DDD7CA"    # GUI chrome unchanged from paper-light
+ink_device       = "#181C24"    # Device outlines
+ink_wire         = "#181C24"    # Wires collapse to device ink (plan Section 3.1)
+ink_bus          = "#181C24"    # Buses collapse to device ink; width (2.30 pt) carries the distinction
+ink_text_primary = "#181C24"    # Primary text
+ink_text_param   = "#181C24"    # Parameter text (hierarchy carried by size, not color)
+accent_copper    = "#181C24"    # Monochrome fallback
+accent_teal      = "#181C24"    # Monochrome fallback
+accent_em_indigo = "#181C24"    # EM accent rendered as a dashed auxiliary outline in B&W
+status_error     = "#181C24"    # Monochrome fallback
+status_warn      = "#181C24"    # Monochrome fallback
+selection_wash   = "#181C2418"  # Monochrome selection wash (GUI only)
+
+[strokes]
+device_body_pt = 1.60
+channel_heavy_pt = 1.90
+wire_pt = 1.25
+bus_pt = 2.30
+auxiliary_pt = 1.00
+junction_dot_diameter_pt = 3.80
+selection_outline_pt = 1.00
+
+[stroke_style]
+cap = "round"
+join = "round"
+crossing = "straight" # "straight" (default, no dot) | "bridge_hop"
+selection_outline_dash_pt = [3.0, 2.0]
+
+[roles]
+device = { color = "ink_device", stroke = "device_body_pt" }
+channel_heavy = { color = "ink_device", stroke = "channel_heavy_pt" }
+auxiliary = { color = "ink_device", stroke = "auxiliary_pt" }
+em_accent = { color = "accent_em_indigo", stroke = "auxiliary_pt", dashed = true }
+wire = { color = "ink_wire", stroke = "wire_pt" }
+
+[typography]
+ui_font = ["Inter", "IBM Plex Sans", "system-ui"]
+math_font = ["STIX Two Math", "Latin Modern Math"]
+refdes_pt = 7.5
+net_label_pt = 7.0
+param_pt = 6.5
+badge_pt = 6.0
+title_pt = 10.0
+italic_refdes_letter = true
+upright_text = true
+
+[grid]
+minor_step_mgu = 10000
+major_every = 5
+show = false
+minor_dot_diameter_pt = 0.9
+major_dot_diameter_pt = 1.3
+fade_below_px = 6.0

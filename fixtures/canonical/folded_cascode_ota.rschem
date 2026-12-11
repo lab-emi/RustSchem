@@ -1,0 +1,1465 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "folded_cascode_ota",
+  "pdk": "ihp-sg13g2",
+  "description": "IHP SG13G2 single-ended folded-cascode OTA: NMOS input pair M1/M2 with tail M0, PMOS current sources M3/M4, PMOS cascodes M5/M6, NMOS cascode current-mirror load M7-M10, bias mirror I_bias -> M11 (vbn) -> M13 -> M12 (vbp1), cascode biases vbp2/vbn2 from testbench sources, load C_L. Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "grid_mgu": 10000,
+  "params": {
+    "CL": "1p",
+    "Ibias": "10u",
+    "Lcas": "0.5u",
+    "Lin": "0.5u",
+    "Lsrc": "1u",
+    "VBN2": "0.65",
+    "VBP2": "0.55",
+    "VCM": "0.6",
+    "VDD": "1.2",
+    "Wcasn": "4u",
+    "Wcasp": "8u",
+    "Win": "8u",
+    "Wn": "4u",
+    "Wp": "8u",
+    "Wtail": "4u"
+  },
+  "instances": [
+    {
+      "refdes": "C_L",
+      "symbol": "analog_basic:cap",
+      "origin": {
+        "x": 190000,
+        "y": 40000
+      },
+      "transform": "R0",
+      "params": {
+        "c": "CL"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vout"
+      }
+    },
+    {
+      "refdes": "I_bias",
+      "symbol": "analog_basic:idc",
+      "origin": {
+        "x": -300000,
+        "y": 100000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "Ibias"
+      },
+      "pin_nets": {
+        "N": "vbn",
+        "P": "vdd"
+      }
+    },
+    {
+      "refdes": "M0",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -10000,
+        "y": 20000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lsrc",
+        "m": "2",
+        "ng": "1",
+        "w": "Wtail"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vtail",
+        "G": "vbn",
+        "S": "vss"
+      }
+    },
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -50000,
+        "y": 80000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lin",
+        "ng": "2",
+        "w": "Win"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "f1",
+        "G": "vinp",
+        "S": "vtail"
+      }
+    },
+    {
+      "refdes": "M10",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": 110000,
+        "y": -40000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lsrc",
+        "ng": "1",
+        "w": "Wn"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "n8",
+        "G": "n5",
+        "S": "vss"
+      }
+    },
+    {
+      "refdes": "M11",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -290000,
+        "y": 40000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lsrc",
+        "ng": "1",
+        "w": "Wtail"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vbn",
+        "G": "vbn",
+        "S": "vss"
+      }
+    },
+    {
+      "refdes": "M12",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": -210000,
+        "y": 120000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lsrc",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "vbp1",
+        "G": "vbp1",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "M13",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -230000,
+        "y": 40000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lsrc",
+        "m": "2",
+        "ng": "1",
+        "w": "Wtail"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vbp1",
+        "G": "vbn",
+        "S": "vss"
+      }
+    },
+    {
+      "refdes": "M2",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": 50000,
+        "y": 80000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lin",
+        "ng": "2",
+        "w": "Win"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "f2",
+        "G": "vinn",
+        "S": "vtail"
+      }
+    },
+    {
+      "refdes": "M3",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": -130000,
+        "y": 180000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lsrc",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "f1",
+        "G": "vbp1",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "M4",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": 130000,
+        "y": 180000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lsrc",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "f2",
+        "G": "vbp1",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "M5",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": -130000,
+        "y": 100000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lcas",
+        "ng": "2",
+        "w": "Wcasp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "n5",
+        "G": "vbp2",
+        "S": "f1"
+      }
+    },
+    {
+      "refdes": "M6",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": 130000,
+        "y": 100000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lcas",
+        "ng": "2",
+        "w": "Wcasp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "vout",
+        "G": "vbp2",
+        "S": "f2"
+      }
+    },
+    {
+      "refdes": "M7",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -130000,
+        "y": 20000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lcas",
+        "ng": "1",
+        "w": "Wcasn"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "n5",
+        "G": "vbn2",
+        "S": "n7"
+      }
+    },
+    {
+      "refdes": "M8",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": 130000,
+        "y": 20000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lcas",
+        "ng": "1",
+        "w": "Wcasn"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vout",
+        "G": "vbn2",
+        "S": "n8"
+      }
+    },
+    {
+      "refdes": "M9",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -110000,
+        "y": -40000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lsrc",
+        "ng": "1",
+        "w": "Wn"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "n7",
+        "G": "n5",
+        "S": "vss"
+      }
+    },
+    {
+      "refdes": "V_BN2",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -60000,
+        "y": -120000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VBN2"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vbn2"
+      }
+    },
+    {
+      "refdes": "V_BP2",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -100000,
+        "y": -120000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VBP2"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vbp2"
+      }
+    },
+    {
+      "refdes": "V_DD",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -140000,
+        "y": -120000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VDD"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vdd"
+      }
+    },
+    {
+      "refdes": "V_INN",
+      "symbol": "analog_basic:vsin",
+      "origin": {
+        "x": 100000,
+        "y": -120000
+      },
+      "transform": "R0",
+      "params": {
+        "ac_mag": "0.5",
+        "ac_phase": "180",
+        "dc": "VCM"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vinn"
+      }
+    },
+    {
+      "refdes": "V_INP",
+      "symbol": "analog_basic:vsin",
+      "origin": {
+        "x": 60000,
+        "y": -120000
+      },
+      "transform": "R0",
+      "params": {
+        "ac_mag": "0.5",
+        "ac_phase": "0",
+        "dc": "VCM"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vinp"
+      }
+    }
+  ],
+  "wires": [
+    {
+      "p0": {
+        "x": -300000,
+        "y": 60000
+      },
+      "p1": {
+        "x": -300000,
+        "y": 70000
+      },
+      "net_hint": "vbn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -300000,
+        "y": 70000
+      },
+      "p1": {
+        "x": -300000,
+        "y": 80000
+      },
+      "net_hint": "vbn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -300000,
+        "y": 70000
+      },
+      "p1": {
+        "x": -260000,
+        "y": 70000
+      },
+      "net_hint": "vbn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -270000,
+        "y": 40000
+      },
+      "p1": {
+        "x": -260000,
+        "y": 40000
+      },
+      "net_hint": "vbn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -260000,
+        "y": 40000
+      },
+      "p1": {
+        "x": -260000,
+        "y": 70000
+      },
+      "net_hint": "vbn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -260000,
+        "y": 40000
+      },
+      "p1": {
+        "x": -250000,
+        "y": 40000
+      },
+      "net_hint": "vbn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -220000,
+        "y": 60000
+      },
+      "p1": {
+        "x": -220000,
+        "y": 80000
+      },
+      "net_hint": "vbp1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -220000,
+        "y": 80000
+      },
+      "p1": {
+        "x": -220000,
+        "y": 100000
+      },
+      "net_hint": "vbp1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -220000,
+        "y": 80000
+      },
+      "p1": {
+        "x": -180000,
+        "y": 80000
+      },
+      "net_hint": "vbp1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -190000,
+        "y": 120000
+      },
+      "p1": {
+        "x": -180000,
+        "y": 120000
+      },
+      "net_hint": "vbp1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -180000,
+        "y": 80000
+      },
+      "p1": {
+        "x": -180000,
+        "y": 120000
+      },
+      "net_hint": "vbp1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": -20000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 0
+      },
+      "net_hint": "n7",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 40000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 60000
+      },
+      "net_hint": "n5",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 60000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 80000
+      },
+      "net_hint": "n5",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 60000
+      },
+      "p1": {
+        "x": -80000,
+        "y": 60000
+      },
+      "net_hint": "n5",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 120000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 140000
+      },
+      "net_hint": "f1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 140000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 160000
+      },
+      "net_hint": "f1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 140000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 140000
+      },
+      "net_hint": "f1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 200000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 220000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 220000
+      },
+      "p1": {
+        "x": 0,
+        "y": 220000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -90000,
+        "y": -40000
+      },
+      "p1": {
+        "x": -80000,
+        "y": -40000
+      },
+      "net_hint": "n5",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -90000,
+        "y": 80000
+      },
+      "p1": {
+        "x": -70000,
+        "y": 80000
+      },
+      "net_hint": "vinp",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -80000,
+        "y": -40000
+      },
+      "p1": {
+        "x": -80000,
+        "y": 60000
+      },
+      "net_hint": "n5",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -80000,
+        "y": -40000
+      },
+      "p1": {
+        "x": 90000,
+        "y": -40000
+      },
+      "net_hint": "n5",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 50000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 60000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 50000
+      },
+      "p1": {
+        "x": 0,
+        "y": 50000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 100000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 140000
+      },
+      "net_hint": "f1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 40000
+      },
+      "p1": {
+        "x": 0,
+        "y": 50000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 50000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 50000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 220000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 220000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 50000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 60000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 100000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 140000
+      },
+      "net_hint": "f2",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 140000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 140000
+      },
+      "net_hint": "f2",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 70000,
+        "y": 80000
+      },
+      "p1": {
+        "x": 90000,
+        "y": 80000
+      },
+      "net_hint": "vinn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 120000,
+        "y": -20000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 0
+      },
+      "net_hint": "n8",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 120000,
+        "y": 40000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 60000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 120000,
+        "y": 60000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 80000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 120000,
+        "y": 60000
+      },
+      "p1": {
+        "x": 190000,
+        "y": 60000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 120000,
+        "y": 120000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 140000
+      },
+      "net_hint": "f2",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 120000,
+        "y": 140000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 160000
+      },
+      "net_hint": "f2",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 120000,
+        "y": 200000
+      },
+      "p1": {
+        "x": 120000,
+        "y": 220000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 190000,
+        "y": 60000
+      },
+      "p1": {
+        "x": 210000,
+        "y": 60000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    }
+  ],
+  "junctions": [
+    {
+      "pos": {
+        "x": -300000,
+        "y": 70000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -260000,
+        "y": 40000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -220000,
+        "y": 80000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -120000,
+        "y": 60000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -120000,
+        "y": 140000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -80000,
+        "y": -40000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 0,
+        "y": 50000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 120000,
+        "y": 60000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 120000,
+        "y": 140000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 190000,
+        "y": 60000
+      },
+      "explicit": true
+    }
+  ],
+  "labels": [
+    {
+      "name": "vbn",
+      "pos": {
+        "x": -260000,
+        "y": 70000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbn",
+      "pos": {
+        "x": -30000,
+        "y": 20000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbn2",
+      "pos": {
+        "x": -150000,
+        "y": 20000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbn2",
+      "pos": {
+        "x": -60000,
+        "y": -100000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbn2",
+      "pos": {
+        "x": 150000,
+        "y": 20000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbp1",
+      "pos": {
+        "x": -180000,
+        "y": 120000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbp1",
+      "pos": {
+        "x": -150000,
+        "y": 180000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbp1",
+      "pos": {
+        "x": 150000,
+        "y": 180000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbp2",
+      "pos": {
+        "x": -150000,
+        "y": 100000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbp2",
+      "pos": {
+        "x": -100000,
+        "y": -100000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbp2",
+      "pos": {
+        "x": 150000,
+        "y": 100000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -300000,
+        "y": 120000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -230000,
+        "y": 120000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -220000,
+        "y": 140000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -140000,
+        "y": -100000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -110000,
+        "y": 100000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -110000,
+        "y": 180000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 0,
+        "y": 220000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 110000,
+        "y": 100000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 110000,
+        "y": 180000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vinn",
+      "pos": {
+        "x": 100000,
+        "y": -100000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vinp",
+      "pos": {
+        "x": 60000,
+        "y": -100000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -310000,
+        "y": 40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -300000,
+        "y": 20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -220000,
+        "y": 20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -210000,
+        "y": 40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -140000,
+        "y": -140000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -130000,
+        "y": -40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -120000,
+        "y": -60000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -110000,
+        "y": 20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -100000,
+        "y": -140000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -60000,
+        "y": -140000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -30000,
+        "y": 80000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 0,
+        "y": 0
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 10000,
+        "y": 20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 30000,
+        "y": 80000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 60000,
+        "y": -140000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 100000,
+        "y": -140000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 110000,
+        "y": 20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 120000,
+        "y": -60000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 130000,
+        "y": -40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 190000,
+        "y": 20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    }
+  ],
+  "ports": [
+    {
+      "name": "vinn",
+      "direction": "input",
+      "pos": {
+        "x": 90000,
+        "y": 80000
+      },
+      "bus_width": 1
+    },
+    {
+      "name": "vinp",
+      "direction": "input",
+      "pos": {
+        "x": -90000,
+        "y": 80000
+      },
+      "bus_width": 1
+    },
+    {
+      "name": "vout",
+      "direction": "output",
+      "pos": {
+        "x": 210000,
+        "y": 60000
+      },
+      "bus_width": 1
+    }
+  ],
+  "analyses": [
+    {
+      "id": "ac",
+      "kind": "ac",
+      "enabled": true,
+      "config": {
+        "f_start": "1",
+        "f_stop": "10G",
+        "points_per_decade": 20,
+        "probes": [
+          "v(vout)"
+        ],
+        "sweep": "dec"
+      }
+    },
+    {
+      "id": "noise",
+      "kind": "noise",
+      "enabled": true,
+      "config": {
+        "f_start": "1",
+        "f_stop": "1G",
+        "input_source": "V_INP",
+        "output": "v(vout)",
+        "points_per_decade": 10,
+        "sweep": "dec"
+      }
+    },
+    {
+      "id": "op",
+      "kind": "op",
+      "enabled": true
+    }
+  ],
+  "annotations": [
+    {
+      "id": "status",
+      "pos": {
+        "x": -310000,
+        "y": -170000
+      },
+      "text": "Illustrative sizing - not yet simulator-verified",
+      "style": "note"
+    },
+    {
+      "id": "title",
+      "pos": {
+        "x": -310000,
+        "y": 260000
+      },
+      "text": "Folded-cascode OTA with cascode mirror load (IHP SG13G2)",
+      "style": "title"
+    }
+  ]
+}

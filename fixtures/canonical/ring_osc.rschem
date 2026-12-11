@@ -1,0 +1,670 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "ring_osc",
+  "pdk": "ihp-sg13g2",
+  "description": "IHP SG13G2 5-stage CMOS ring oscillator built from 5 hierarchical instances X1-X5 of subsheet `inv` (symbol `sheet:inv`), feedback node vosc. Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "grid_mgu": 10000,
+  "params": {
+    "VDD": "1.2",
+    "Wn_ring": "0.5u",
+    "Wp_ring": "1u"
+  },
+  "instances": [
+    {
+      "refdes": "V_DD",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -260000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VDD"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vdd"
+      }
+    },
+    {
+      "refdes": "X1",
+      "symbol": "sheet:inv",
+      "origin": {
+        "x": -160000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "Wn": "Wn_ring",
+        "Wp": "Wp_ring"
+      },
+      "pin_nets": {
+        "in": "vosc",
+        "out": "n2",
+        "vdd": "vdd",
+        "vss": "vss"
+      }
+    },
+    {
+      "refdes": "X2",
+      "symbol": "sheet:inv",
+      "origin": {
+        "x": -80000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "Wn": "Wn_ring",
+        "Wp": "Wp_ring"
+      },
+      "pin_nets": {
+        "in": "n2",
+        "out": "n3",
+        "vdd": "vdd",
+        "vss": "vss"
+      }
+    },
+    {
+      "refdes": "X3",
+      "symbol": "sheet:inv",
+      "origin": {
+        "x": 0,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "Wn": "Wn_ring",
+        "Wp": "Wp_ring"
+      },
+      "pin_nets": {
+        "in": "n3",
+        "out": "n4",
+        "vdd": "vdd",
+        "vss": "vss"
+      }
+    },
+    {
+      "refdes": "X4",
+      "symbol": "sheet:inv",
+      "origin": {
+        "x": 80000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "Wn": "Wn_ring",
+        "Wp": "Wp_ring"
+      },
+      "pin_nets": {
+        "in": "n4",
+        "out": "n5",
+        "vdd": "vdd",
+        "vss": "vss"
+      }
+    },
+    {
+      "refdes": "X5",
+      "symbol": "sheet:inv",
+      "origin": {
+        "x": 160000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "Wn": "Wn_ring",
+        "Wp": "Wp_ring"
+      },
+      "pin_nets": {
+        "in": "n5",
+        "out": "vosc",
+        "vdd": "vdd",
+        "vss": "vss"
+      }
+    }
+  ],
+  "wires": [
+    {
+      "p0": {
+        "x": -210000,
+        "y": -70000
+      },
+      "p1": {
+        "x": -210000,
+        "y": 0
+      },
+      "net_hint": "vosc",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -210000,
+        "y": -70000
+      },
+      "p1": {
+        "x": 210000,
+        "y": -70000
+      },
+      "net_hint": "vosc",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -210000,
+        "y": 0
+      },
+      "p1": {
+        "x": -190000,
+        "y": 0
+      },
+      "net_hint": "vosc",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -130000,
+        "y": 0
+      },
+      "p1": {
+        "x": -110000,
+        "y": 0
+      },
+      "net_hint": "n2",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -50000,
+        "y": 0
+      },
+      "p1": {
+        "x": -30000,
+        "y": 0
+      },
+      "net_hint": "n3",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 30000,
+        "y": 0
+      },
+      "p1": {
+        "x": 50000,
+        "y": 0
+      },
+      "net_hint": "n4",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 110000,
+        "y": 0
+      },
+      "p1": {
+        "x": 130000,
+        "y": 0
+      },
+      "net_hint": "n5",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 190000,
+        "y": 0
+      },
+      "p1": {
+        "x": 210000,
+        "y": 0
+      },
+      "net_hint": "vosc",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 210000,
+        "y": -70000
+      },
+      "p1": {
+        "x": 210000,
+        "y": 0
+      },
+      "net_hint": "vosc",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 210000,
+        "y": 0
+      },
+      "p1": {
+        "x": 230000,
+        "y": 0
+      },
+      "net_hint": "vosc",
+      "bus_width": 1
+    }
+  ],
+  "junctions": [
+    {
+      "pos": {
+        "x": 210000,
+        "y": 0
+      },
+      "explicit": true
+    }
+  ],
+  "labels": [
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -260000,
+        "y": 20000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -160000,
+        "y": 30000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -80000,
+        "y": 30000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 0,
+        "y": 30000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 80000,
+        "y": 30000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 160000,
+        "y": 30000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -260000,
+        "y": -20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -160000,
+        "y": -30000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -80000,
+        "y": -30000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 0,
+        "y": -30000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 80000,
+        "y": -30000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 160000,
+        "y": -30000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    }
+  ],
+  "ports": [
+    {
+      "name": "vosc",
+      "direction": "output",
+      "pos": {
+        "x": 230000,
+        "y": 0
+      },
+      "bus_width": 1
+    }
+  ],
+  "analyses": [
+    {
+      "id": "tran",
+      "kind": "tran",
+      "enabled": true,
+      "config": {
+        "ic": {
+          "vosc": "0"
+        },
+        "probes": [
+          "v(vosc)",
+          "v(n3)"
+        ],
+        "t_step": "1p",
+        "t_stop": "5n",
+        "uic": true
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "id": "status",
+      "pos": {
+        "x": -260000,
+        "y": -100000
+      },
+      "text": "Illustrative sizing - not yet simulator-verified",
+      "style": "note"
+    },
+    {
+      "id": "title",
+      "pos": {
+        "x": -260000,
+        "y": 60000
+      },
+      "text": "5-stage ring oscillator from hierarchical inverter cells (IHP SG13G2)",
+      "style": "title"
+    }
+  ],
+  "subsheets": {
+    "inv": {
+      "schema": "rustschem.sheet.v1",
+      "name": "inv",
+      "pdk": "ihp-sg13g2",
+      "description": "Static CMOS inverter cell used by ring_osc (sheet:inv).",
+      "grid_mgu": 10000,
+      "params": {
+        "L": "0.13u",
+        "Wn": "0.5u",
+        "Wp": "1u"
+      },
+      "instances": [
+        {
+          "refdes": "MN",
+          "symbol": "ihp:sg13_lv_nmos",
+          "origin": {
+            "x": 0,
+            "y": -40000
+          },
+          "transform": "R0",
+          "params": {
+            "l": "L",
+            "ng": "1",
+            "w": "Wn"
+          },
+          "pin_nets": {
+            "B": "vss",
+            "D": "out",
+            "G": "in",
+            "S": "vss"
+          }
+        },
+        {
+          "refdes": "MP",
+          "symbol": "ihp:sg13_lv_pmos",
+          "origin": {
+            "x": 0,
+            "y": 40000
+          },
+          "transform": "R0",
+          "params": {
+            "l": "L",
+            "ng": "1",
+            "w": "Wp"
+          },
+          "pin_nets": {
+            "B": "vdd",
+            "D": "out",
+            "G": "in",
+            "S": "vdd"
+          }
+        }
+      ],
+      "wires": [
+        {
+          "p0": {
+            "x": -60000,
+            "y": 0
+          },
+          "p1": {
+            "x": -30000,
+            "y": 0
+          },
+          "net_hint": "in",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": -30000,
+            "y": -40000
+          },
+          "p1": {
+            "x": -30000,
+            "y": 0
+          },
+          "net_hint": "in",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": -30000,
+            "y": -40000
+          },
+          "p1": {
+            "x": -20000,
+            "y": -40000
+          },
+          "net_hint": "in",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": -30000,
+            "y": 0
+          },
+          "p1": {
+            "x": -30000,
+            "y": 40000
+          },
+          "net_hint": "in",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": -30000,
+            "y": 40000
+          },
+          "p1": {
+            "x": -20000,
+            "y": 40000
+          },
+          "net_hint": "in",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": 10000,
+            "y": -80000
+          },
+          "p1": {
+            "x": 10000,
+            "y": -60000
+          },
+          "net_hint": "vss",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": 10000,
+            "y": -20000
+          },
+          "p1": {
+            "x": 10000,
+            "y": 0
+          },
+          "net_hint": "out",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": 10000,
+            "y": 0
+          },
+          "p1": {
+            "x": 10000,
+            "y": 20000
+          },
+          "net_hint": "out",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": 10000,
+            "y": 0
+          },
+          "p1": {
+            "x": 50000,
+            "y": 0
+          },
+          "net_hint": "out",
+          "bus_width": 1
+        },
+        {
+          "p0": {
+            "x": 10000,
+            "y": 60000
+          },
+          "p1": {
+            "x": 10000,
+            "y": 80000
+          },
+          "net_hint": "vdd",
+          "bus_width": 1
+        }
+      ],
+      "junctions": [
+        {
+          "pos": {
+            "x": -30000,
+            "y": 0
+          },
+          "explicit": true
+        },
+        {
+          "pos": {
+            "x": 10000,
+            "y": 0
+          },
+          "explicit": true
+        }
+      ],
+      "labels": [
+        {
+          "name": "vdd",
+          "pos": {
+            "x": 20000,
+            "y": 40000
+          },
+          "kind": "local",
+          "bus_width": 1
+        },
+        {
+          "name": "vss",
+          "pos": {
+            "x": 20000,
+            "y": -40000
+          },
+          "kind": "local",
+          "bus_width": 1
+        }
+      ],
+      "ports": [
+        {
+          "name": "in",
+          "direction": "input",
+          "pos": {
+            "x": -60000,
+            "y": 0
+          },
+          "bus_width": 1
+        },
+        {
+          "name": "out",
+          "direction": "output",
+          "pos": {
+            "x": 50000,
+            "y": 0
+          },
+          "bus_width": 1
+        },
+        {
+          "name": "vdd",
+          "direction": "power",
+          "pos": {
+            "x": 10000,
+            "y": 80000
+          },
+          "bus_width": 1
+        },
+        {
+          "name": "vss",
+          "direction": "power",
+          "pos": {
+            "x": 10000,
+            "y": -80000
+          },
+          "bus_width": 1
+        }
+      ],
+      "analyses": [],
+      "annotations": []
+    }
+  }
+}

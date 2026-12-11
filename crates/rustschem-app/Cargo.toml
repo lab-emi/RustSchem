@@ -1,0 +1,16 @@
+[package]
+name = "rustschem-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Native Paper & Ink light-theme schematic & scientific plotting desktop workbench (winit + wgpu + egui_dock)"
+
+[dependencies]
+rustschem-core.workspace = true
+
+[lints]
+workspace = true

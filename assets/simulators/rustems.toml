@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+#
+# Built-in `rustems` simulator manifest (`rustschem.simulator.v1`).
+# First-class native EM backend for EM-backed instances (solve -> .sNp, fit -> passive .subckt).
+# Mirrors `rustschem_sim::builtin_simulator_manifests()` field-for-field. The executable is resolved
+# via `env_override` -> `work_target_rel` (relative `.work/target`) -> `$PATH`; never an absolute path.
+# Argument templates are expanded as an argv array (no shell): {netlist} {raw_out} {log_out} {snp_out}
+# {scene} {config}.
+
+schema = "rustschem.simulator.v1"
+name = "rustems"
+display_name = "RustEMS (Native 2.5D/3D EM)"
+kind = "em"
+executable = "rustems"
+env_override = "RUSTSCHEM_RUSTEMS"
+work_target_rel = ".work/target/RustEMS/release/rustems"
+netlist_dialect = "rustems"
+capabilities = ["solve", "fit", "cascade", "adjoint", "overlay", "verify"]
+
+[invocation]
+args = ["solve", "{scene}", "--out", "{snp_out}", "--format", "json"]
+timeout_secs = 600
+max_output_mib = 512
+
+[output]
+format = "touchstone_snp"
+path = "{snp_out}"
+
+[probe]
+version_args = ["--version"]
+version_regex = 'rustems\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)'

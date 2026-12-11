@@ -1,0 +1,35 @@
+{
+  "schema": "rustschem.sheet.v99",
+  "name": "unknown_schema_v99",
+  "pdk": "ihp-sg13g2",
+  "description": "Hostile negative control: well-formed sheet declaring a future schema version (rustschem.sheet.v99). Must fail with RSCHEM_UNSUPPORTED_SCHEMA, never be coerced to v1.",
+  "grid_mgu": 10000,
+  "instances": [
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": 0,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "0.13u",
+        "ng": "1",
+        "w": "1u"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vd",
+        "G": "vg",
+        "S": "vss"
+      }
+    }
+  ],
+  "wires": [],
+  "junctions": [],
+  "labels": [],
+  "ports": [],
+  "analyses": [],
+  "annotations": []
+}

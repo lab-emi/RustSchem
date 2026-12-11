@@ -1,0 +1,19 @@
+[package]
+name = "rustschem-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified circuit/EM simulator bus, native RustSpice & RustEMS adapters, TOML plugin engine, dataset readers, and rustschem-expr formula engine"
+
+[dependencies]
+rustschem-core.workspace = true
+regex.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

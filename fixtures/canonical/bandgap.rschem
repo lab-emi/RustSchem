@@ -1,0 +1,890 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "bandgap",
+  "pdk": "ihp-sg13g2",
+  "description": "IHP SG13G2 Banba-style (Brokaw/Banba family) current-mode bandgap reference: PMOS mirror M1-M3 driven by ideal op-amp A1 forcing va = vb; diode-connected npn13G2 Q1 (1x) and Q2 (N x) with PTAT resistor R1; ratioed rhigh R2A/R2B (CTAT currents) and output R3 (vref). Start-up circuit intentionally omitted (OP uses nodeset). Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "grid_mgu": 10000,
+  "params": {
+    "Lp": "2u",
+    "Lr": "3.68u",
+    "N": "8",
+    "R2_ratio": "10",
+    "R3_ratio": "4.5",
+    "VDD": "1.2",
+    "Wp": "4u",
+    "Wr": "0.5u"
+  },
+  "instances": [
+    {
+      "refdes": "A1",
+      "symbol": "analog_basic:opamp",
+      "origin": {
+        "x": -20000,
+        "y": 160000
+      },
+      "transform": "R270",
+      "params": {
+        "a0": "100k"
+      },
+      "pin_nets": {
+        "INN": "va",
+        "INP": "vb",
+        "OUT": "vg"
+      }
+    },
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": -90000,
+        "y": 60000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lp",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "va",
+        "G": "vg",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "M2",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": 30000,
+        "y": 60000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lp",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "vb",
+        "G": "vg",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "M3",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": 130000,
+        "y": 60000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lp",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "vref",
+        "G": "vg",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "Q1",
+      "symbol": "ihp:npn13G2",
+      "origin": {
+        "x": -90000,
+        "y": -20000
+      },
+      "transform": "R0",
+      "params": {
+        "Nx": "1",
+        "m": "1"
+      },
+      "pin_nets": {
+        "B": "va",
+        "C": "va",
+        "E": "vss"
+      }
+    },
+    {
+      "refdes": "Q2",
+      "symbol": "ihp:npn13G2",
+      "origin": {
+        "x": 30000,
+        "y": -60000
+      },
+      "transform": "R0",
+      "params": {
+        "Nx": "1",
+        "m": "N"
+      },
+      "pin_nets": {
+        "B": "vx",
+        "C": "vx",
+        "E": "vss"
+      }
+    },
+    {
+      "refdes": "R1",
+      "symbol": "ihp:rhigh",
+      "origin": {
+        "x": 40000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lr",
+        "w": "Wr"
+      },
+      "pin_nets": {
+        "N": "vx",
+        "P": "vb"
+      }
+    },
+    {
+      "refdes": "R2A",
+      "symbol": "ihp:rhigh",
+      "origin": {
+        "x": -150000,
+        "y": -20000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "R2_ratio*Lr",
+        "w": "Wr"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "va"
+      }
+    },
+    {
+      "refdes": "R2B",
+      "symbol": "ihp:rhigh",
+      "origin": {
+        "x": 80000,
+        "y": 10000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "R2_ratio*Lr",
+        "w": "Wr"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vb"
+      }
+    },
+    {
+      "refdes": "R3",
+      "symbol": "ihp:rhigh",
+      "origin": {
+        "x": 140000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "R3_ratio*Lr",
+        "w": "Wr"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vref"
+      }
+    },
+    {
+      "refdes": "V_DD",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -220000,
+        "y": 20000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VDD"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vdd"
+      }
+    }
+  ],
+  "wires": [
+    {
+      "p0": {
+        "x": -150000,
+        "y": 0
+      },
+      "p1": {
+        "x": -150000,
+        "y": 20000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -150000,
+        "y": 20000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 20000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": -20000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 20000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": -20000
+      },
+      "p1": {
+        "x": -110000,
+        "y": -20000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 20000
+      },
+      "p1": {
+        "x": -80000,
+        "y": 20000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 60000
+      },
+      "p1": {
+        "x": -120000,
+        "y": 120000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 60000
+      },
+      "p1": {
+        "x": -110000,
+        "y": 60000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": 120000
+      },
+      "p1": {
+        "x": -20000,
+        "y": 120000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -80000,
+        "y": 0
+      },
+      "p1": {
+        "x": -80000,
+        "y": 20000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -80000,
+        "y": 20000
+      },
+      "p1": {
+        "x": -80000,
+        "y": 40000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -50000,
+        "y": 210000
+      },
+      "p1": {
+        "x": -30000,
+        "y": 210000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -30000,
+        "y": 190000
+      },
+      "p1": {
+        "x": -30000,
+        "y": 210000
+      },
+      "net_hint": "va",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -20000,
+        "y": 120000
+      },
+      "p1": {
+        "x": -20000,
+        "y": 130000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -20000,
+        "y": 120000
+      },
+      "p1": {
+        "x": 0,
+        "y": 120000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -10000,
+        "y": 190000
+      },
+      "p1": {
+        "x": -10000,
+        "y": 210000
+      },
+      "net_hint": "vb",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -10000,
+        "y": 210000
+      },
+      "p1": {
+        "x": 10000,
+        "y": 210000
+      },
+      "net_hint": "vb",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": -60000
+      },
+      "p1": {
+        "x": 0,
+        "y": -30000
+      },
+      "net_hint": "vx",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": -60000
+      },
+      "p1": {
+        "x": 10000,
+        "y": -60000
+      },
+      "net_hint": "vx",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": -30000
+      },
+      "p1": {
+        "x": 40000,
+        "y": -30000
+      },
+      "net_hint": "vx",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 60000
+      },
+      "p1": {
+        "x": 0,
+        "y": 120000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 60000
+      },
+      "p1": {
+        "x": 10000,
+        "y": 60000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 120000
+      },
+      "p1": {
+        "x": 100000,
+        "y": 120000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": -40000
+      },
+      "p1": {
+        "x": 40000,
+        "y": -30000
+      },
+      "net_hint": "vx",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": -30000
+      },
+      "p1": {
+        "x": 40000,
+        "y": -20000
+      },
+      "net_hint": "vx",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 20000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 30000
+      },
+      "net_hint": "vb",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 30000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 40000
+      },
+      "net_hint": "vb",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 30000
+      },
+      "p1": {
+        "x": 80000,
+        "y": 30000
+      },
+      "net_hint": "vb",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 100000,
+        "y": 60000
+      },
+      "p1": {
+        "x": 100000,
+        "y": 120000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 100000,
+        "y": 60000
+      },
+      "p1": {
+        "x": 110000,
+        "y": 60000
+      },
+      "net_hint": "vg",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 140000,
+        "y": 20000
+      },
+      "p1": {
+        "x": 140000,
+        "y": 30000
+      },
+      "net_hint": "vref",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 140000,
+        "y": 30000
+      },
+      "p1": {
+        "x": 140000,
+        "y": 40000
+      },
+      "net_hint": "vref",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 140000,
+        "y": 30000
+      },
+      "p1": {
+        "x": 180000,
+        "y": 30000
+      },
+      "net_hint": "vref",
+      "bus_width": 1
+    }
+  ],
+  "junctions": [
+    {
+      "pos": {
+        "x": -120000,
+        "y": 20000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -80000,
+        "y": 20000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -20000,
+        "y": 120000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 0,
+        "y": 120000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 40000,
+        "y": -30000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 40000,
+        "y": 30000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 140000,
+        "y": 30000
+      },
+      "explicit": true
+    }
+  ],
+  "labels": [
+    {
+      "name": "va",
+      "pos": {
+        "x": -150000,
+        "y": 20000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "va",
+      "pos": {
+        "x": -50000,
+        "y": 210000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vb",
+      "pos": {
+        "x": 10000,
+        "y": 210000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vb",
+      "pos": {
+        "x": 80000,
+        "y": 30000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -220000,
+        "y": 40000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -80000,
+        "y": 80000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -70000,
+        "y": 60000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 40000,
+        "y": 80000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 50000,
+        "y": 60000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 140000,
+        "y": 80000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 150000,
+        "y": 60000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -220000,
+        "y": 0
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -150000,
+        "y": -40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -80000,
+        "y": -40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 40000,
+        "y": -80000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 80000,
+        "y": -10000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 140000,
+        "y": -20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    }
+  ],
+  "ports": [
+    {
+      "name": "vref",
+      "direction": "output",
+      "pos": {
+        "x": 180000,
+        "y": 30000
+      },
+      "bus_width": 1
+    }
+  ],
+  "analyses": [
+    {
+      "id": "dc_temp",
+      "kind": "dc",
+      "enabled": true,
+      "config": {
+        "probes": [
+          "v(vref)"
+        ],
+        "start": "-40",
+        "step": "5",
+        "stop": "125",
+        "sweep": "temp"
+      }
+    },
+    {
+      "id": "dc_vdd",
+      "kind": "dc",
+      "enabled": true,
+      "config": {
+        "probes": [
+          "v(vref)"
+        ],
+        "start": "0.9",
+        "step": "0.01",
+        "stop": "1.5",
+        "sweep": "V_DD"
+      }
+    },
+    {
+      "id": "op",
+      "kind": "op",
+      "enabled": true,
+      "config": {
+        "nodeset": {
+          "va": "0.75",
+          "vb": "0.75",
+          "vg": "0.5"
+        }
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "id": "startup",
+      "pos": {
+        "x": -220000,
+        "y": -100000
+      },
+      "text": "Start-up circuit omitted; OP seeds va/vb/vg via nodeset",
+      "style": "note"
+    },
+    {
+      "id": "status",
+      "pos": {
+        "x": -220000,
+        "y": -120000
+      },
+      "text": "Illustrative sizing - not yet simulator-verified",
+      "style": "note"
+    },
+    {
+      "id": "title",
+      "pos": {
+        "x": -220000,
+        "y": 240000
+      },
+      "text": "Banba current-mode bandgap reference (IHP SG13G2)",
+      "style": "title"
+    }
+  ]
+}

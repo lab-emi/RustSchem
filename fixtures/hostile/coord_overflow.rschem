@@ -1,0 +1,35 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "coord_overflow",
+  "pdk": "ihp-sg13g2",
+  "description": "Hostile negative control: instance origin x = 9000000000000000000 mgu (fits in i64 but exceeds ResourceLimits::max_coord_abs_mgu = 1e12 and overflows on any D4 transform or translation). Must fail with RSCHEM_COORD_OVERFLOW.",
+  "grid_mgu": 10000,
+  "instances": [
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": 9000000000000000000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "0.13u",
+        "ng": "1",
+        "w": "1u"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vd",
+        "G": "vg",
+        "S": "vss"
+      }
+    }
+  ],
+  "wires": [],
+  "junctions": [],
+  "labels": [],
+  "ports": [],
+  "analyses": [],
+  "annotations": []
+}

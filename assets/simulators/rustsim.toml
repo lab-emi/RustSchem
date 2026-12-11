@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+#
+# Built-in `rustsim` simulator manifest (`rustschem.simulator.v1`).
+# Native RustEDA digital RTL simulator for mixed-signal structural Verilog netlists.
+# Mirrors `rustschem_sim::builtin_simulator_manifests()` field-for-field. The executable is resolved
+# via `env_override` -> `work_target_rel` (relative `.work/target`) -> `$PATH`; never an absolute path.
+# Argument templates are expanded as an argv array (no shell): {netlist} {raw_out} {log_out} {snp_out}
+# {scene} {config}.
+
+schema = "rustschem.simulator.v1"
+name = "rustsim"
+display_name = "RustSim (Native Digital RTL)"
+kind = "digital"
+executable = "rustsim"
+env_override = "RUSTSCHEM_RUSTSIM"
+work_target_rel = ".work/target/RustSim/release/rustsim"
+netlist_dialect = "verilog"
+capabilities = ["digital_sim", "vcd"]
+
+[invocation]
+args = ["{netlist}"]
+timeout_secs = 300
+max_output_mib = 512
+
+[output]
+format = "rusteda_json"
+path = "{raw_out}"
+
+[probe]
+version_args = ["--version"]
+version_regex = 'rustsim\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)'

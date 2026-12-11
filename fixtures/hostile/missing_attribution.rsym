@@ -1,0 +1,142 @@
+{
+  "schema": "rustschem.symbol.v1",
+  "id": "ext_unattributed:schottky",
+  "category": "external/diodes",
+  "display_name": "Schottky diode from an unattributed external symbol pack (hostile: attribution is null)",
+  "refdes_prefix": "D",
+  "default_variant": "us",
+  "variants": {
+    "us": {
+      "body_bbox": {
+        "min_x": -8000,
+        "min_y": -20000,
+        "max_x": 8000,
+        "max_y": 20000
+      },
+      "primitives": [
+        {
+          "kind": "line",
+          "p0": {
+            "x": 0,
+            "y": 20000
+          },
+          "p1": {
+            "x": 0,
+            "y": 6000
+          },
+          "role": "device"
+        },
+        {
+          "kind": "polyline",
+          "points": [
+            {
+              "x": -6000,
+              "y": 6000
+            },
+            {
+              "x": 6000,
+              "y": 6000
+            },
+            {
+              "x": 0,
+              "y": -4000
+            }
+          ],
+          "closed": true,
+          "filled": true,
+          "role": "device"
+        },
+        {
+          "kind": "polyline",
+          "points": [
+            {
+              "x": -8000,
+              "y": -2000
+            },
+            {
+              "x": -6000,
+              "y": -2000
+            },
+            {
+              "x": -6000,
+              "y": -4000
+            },
+            {
+              "x": 6000,
+              "y": -4000
+            },
+            {
+              "x": 6000,
+              "y": -6000
+            },
+            {
+              "x": 8000,
+              "y": -6000
+            }
+          ],
+          "role": "channel_heavy"
+        },
+        {
+          "kind": "line",
+          "p0": {
+            "x": 0,
+            "y": -4000
+          },
+          "p1": {
+            "x": 0,
+            "y": -20000
+          },
+          "role": "device"
+        },
+        {
+          "kind": "text",
+          "pos": {
+            "x": 10000,
+            "y": 0
+          },
+          "text": "{refdes}",
+          "size_pt": 7.5,
+          "role": "device"
+        }
+      ]
+    }
+  },
+  "pins": [
+    {
+      "name": "A",
+      "pos": {
+        "x": 0,
+        "y": 20000
+      },
+      "direction": "passive",
+      "netlist_order": 0
+    },
+    {
+      "name": "K",
+      "pos": {
+        "x": 0,
+        "y": -20000
+      },
+      "direction": "passive",
+      "netlist_order": 1
+    }
+  ],
+  "params": [
+    {
+      "key": "area",
+      "default_value": "1",
+      "description": "Junction area multiplier",
+      "show_on_schematic": true
+    },
+    {
+      "key": "model",
+      "default_value": "sbd_generic",
+      "show_on_schematic": false
+    }
+  ],
+  "netlist_templates": {
+    "ngspice": "D{refdes} {A} {K} {model} area={area}",
+    "rustspice": "D{refdes} {A} {K} {model} area={area}"
+  },
+  "attribution": null
+}

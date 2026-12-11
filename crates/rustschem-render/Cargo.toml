@@ -1,0 +1,16 @@
+[package]
+name = "rustschem-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "GUI-independent Paper & Ink multi-backend renderer (wgpu SDF GPU, Rayon CPU AA PNG, publication Vector SVG/PDF, and scientific plotters)"
+
+[dependencies]
+rustschem-core.workspace = true
+
+[lints]
+workspace = true

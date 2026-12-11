@@ -1,0 +1,40 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "cyclic_params",
+  "pdk": "ihp-sg13g2",
+  "description": "Hostile negative control: mutually recursive sheet parameters A = B + 1 and B = A + 1 (W_ok is acyclic). Parameter resolution must fail with RSCHEM_PARAM_CYCLE without unbounded recursion.",
+  "grid_mgu": 10000,
+  "params": {
+    "A": "B + 1",
+    "B": "A + 1",
+    "W_ok": "2u"
+  },
+  "instances": [
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": 0,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "0.13u",
+        "ng": "1",
+        "w": "A*1u"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vd",
+        "G": "vg",
+        "S": "vss"
+      }
+    }
+  ],
+  "wires": [],
+  "junctions": [],
+  "labels": [],
+  "ports": [],
+  "analyses": [],
+  "annotations": []
+}

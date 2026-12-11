@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+#
+# Built-in `palace` simulator manifest (`rustschem.simulator.v1`).
+# Black-box 3D FEM EM referee (invoked as an external binary only).
+# Mirrors `rustschem_sim::builtin_simulator_manifests()` field-for-field. The executable is resolved
+# via `env_override` -> `work_target_rel` (relative `.work/target`) -> `$PATH`; never an absolute path.
+# Argument templates are expanded as an argv array (no shell): {netlist} {raw_out} {log_out} {snp_out}
+# {scene} {config}.
+
+schema = "rustschem.simulator.v1"
+name = "palace"
+display_name = "AWS Palace (3D FEM EM)"
+kind = "em"
+executable = "palace"
+env_override = "RUSTSCHEM_PALACE"
+netlist_dialect = "palace"
+capabilities = ["em_3d_fem", "sp"]
+
+[invocation]
+args = ["{config}"]
+timeout_secs = 1800
+max_output_mib = 512
+
+[output]
+format = "touchstone_snp"
+path = "{snp_out}"
+
+[probe]
+version_args = ["--version"]
+version_regex = '([0-9]+\.[0-9]+(?:\.[0-9]+)?)'

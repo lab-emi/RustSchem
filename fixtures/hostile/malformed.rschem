@@ -1,0 +1,18 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "malformed_truncated",
+  "pdk": "ihp-sg13g2",
+  "description": "Hostile negative control: file truncated mid-string (simulated interrupted write). Must fail with RSCHEM_INVALID_JSON and zero panics.",
+  "grid_mgu": 10000,
+  "instances": [
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -50000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "0.13u",
+        "w": "10

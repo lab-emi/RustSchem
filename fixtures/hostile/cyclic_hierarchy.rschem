@@ -1,0 +1,104 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "ring_top",
+  "pdk": "ihp-sg13g2",
+  "description": "Hostile negative control: subsheet `inv` contains a subsheet with the same name as its parent (`inv` -> `inv`), i.e. a self-referencing hierarchy. Must fail with RSCHEM_CYCLIC_HIERARCHY before any unbounded recursion or netlist expansion.",
+  "grid_mgu": 10000,
+  "instances": [
+    {
+      "refdes": "X1",
+      "symbol": "sheet:inv",
+      "origin": {
+        "x": 0,
+        "y": 0
+      },
+      "transform": "R0",
+      "pin_nets": {
+        "in": "a",
+        "out": "b",
+        "vdd": "vdd",
+        "vss": "vss"
+      }
+    }
+  ],
+  "wires": [],
+  "junctions": [],
+  "labels": [],
+  "ports": [],
+  "analyses": [],
+  "annotations": [],
+  "subsheets": {
+    "inv": {
+      "schema": "rustschem.sheet.v1",
+      "name": "inv",
+      "pdk": "ihp-sg13g2",
+      "description": "Subsheet `inv` that (illegally) contains a subsheet also named `inv`.",
+      "grid_mgu": 10000,
+      "instances": [
+        {
+          "refdes": "MN",
+          "symbol": "ihp:sg13_lv_nmos",
+          "origin": {
+            "x": 0,
+            "y": 0
+          },
+          "transform": "R0",
+          "params": {
+            "l": "0.13u",
+            "ng": "1",
+            "w": "1u"
+          },
+          "pin_nets": {
+            "B": "vss",
+            "D": "vd",
+            "G": "vg",
+            "S": "vss"
+          }
+        }
+      ],
+      "wires": [],
+      "junctions": [],
+      "labels": [],
+      "ports": [],
+      "analyses": [],
+      "annotations": [],
+      "subsheets": {
+        "inv": {
+          "schema": "rustschem.sheet.v1",
+          "name": "inv",
+          "pdk": "ihp-sg13g2",
+          "description": "Inner subsheet reusing its parent's name `inv` (cycle).",
+          "grid_mgu": 10000,
+          "instances": [
+            {
+              "refdes": "MN",
+              "symbol": "ihp:sg13_lv_nmos",
+              "origin": {
+                "x": 0,
+                "y": 0
+              },
+              "transform": "R0",
+              "params": {
+                "l": "0.13u",
+                "ng": "1",
+                "w": "1u"
+              },
+              "pin_nets": {
+                "B": "vss",
+                "D": "vd",
+                "G": "vg",
+                "S": "vss"
+              }
+            }
+          ],
+          "wires": [],
+          "junctions": [],
+          "labels": [],
+          "ports": [],
+          "analyses": [],
+          "annotations": []
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+#
+# Built-in `spectre` simulator manifest (`rustschem.simulator.v1`).
+# Black-box commercial simulator dialect plugin (requires a locally licensed install on PATH).
+# Mirrors `rustschem_sim::builtin_simulator_manifests()` field-for-field. The executable is resolved
+# via `env_override` -> `work_target_rel` (relative `.work/target`) -> `$PATH`; never an absolute path.
+# Argument templates are expanded as an argv array (no shell): {netlist} {raw_out} {log_out} {snp_out}
+# {scene} {config}.
+
+schema = "rustschem.simulator.v1"
+name = "spectre"
+display_name = "Spectre (Black-Box Dialect Plugin)"
+kind = "circuit"
+executable = "spectre"
+env_override = "RUSTSCHEM_SPECTRE"
+netlist_dialect = "spectre"
+capabilities = ["op", "dc", "ac", "tran", "noise", "sp", "pss"]
+
+[invocation]
+args = ["{netlist}", "-raw", "{raw_out}"]
+timeout_secs = 300
+max_output_mib = 512
+
+[output]
+format = "spice_raw"
+path = "{raw_out}"
+
+[probe]
+version_args = ["-V"]
+version_regex = '([0-9]+\.[0-9]+(?:\.[0-9]+)?)'

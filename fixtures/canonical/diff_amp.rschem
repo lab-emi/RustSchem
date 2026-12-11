@@ -1,0 +1,837 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "diff_amp",
+  "pdk": "ihp-sg13g2",
+  "description": "IHP SG13G2 differential amplifier: NMOS input pair M1/M2, PMOS current-mirror active load M3/M4, NMOS tail M5 mirrored from diode M6 fed by I_bias, load C_L, with VDD/VSS and differential sine/AC testbench sources. Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "grid_mgu": 10000,
+  "params": {
+    "Ibias": "20u",
+    "Lin": "0.5u",
+    "Lp": "0.5u",
+    "Ltail": "1u",
+    "VCM": "0.6",
+    "VDD": "1.2",
+    "Win": "10u",
+    "Wp": "5u",
+    "Wtail": "4u"
+  },
+  "instances": [
+    {
+      "refdes": "C_L",
+      "symbol": "analog_basic:cap",
+      "origin": {
+        "x": 110000,
+        "y": 20000
+      },
+      "transform": "R0",
+      "params": {
+        "c": "500f"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vout"
+      }
+    },
+    {
+      "refdes": "I_bias",
+      "symbol": "analog_basic:idc",
+      "origin": {
+        "x": -120000,
+        "y": -30000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "Ibias"
+      },
+      "pin_nets": {
+        "N": "nbias",
+        "P": "vdd"
+      }
+    },
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -50000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lin",
+        "ng": "2",
+        "w": "Win"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "n1",
+        "G": "vinp",
+        "S": "vtail"
+      }
+    },
+    {
+      "refdes": "M2",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": 50000,
+        "y": 0
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lin",
+        "ng": "2",
+        "w": "Win"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vout",
+        "G": "vinn",
+        "S": "vtail"
+      }
+    },
+    {
+      "refdes": "M3",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": -30000,
+        "y": 80000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Lp",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "n1",
+        "G": "n1",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "M4",
+      "symbol": "ihp:sg13_lv_pmos",
+      "origin": {
+        "x": 30000,
+        "y": 80000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lp",
+        "ng": "2",
+        "w": "Wp"
+      },
+      "pin_nets": {
+        "B": "vdd",
+        "D": "vout",
+        "G": "n1",
+        "S": "vdd"
+      }
+    },
+    {
+      "refdes": "M5",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -10000,
+        "y": -80000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Ltail",
+        "m": "2",
+        "ng": "1",
+        "w": "Wtail"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "vtail",
+        "G": "nbias",
+        "S": "vss"
+      }
+    },
+    {
+      "refdes": "M6",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -110000,
+        "y": -80000
+      },
+      "transform": "MY",
+      "params": {
+        "l": "Ltail",
+        "ng": "1",
+        "w": "Wtail"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "nbias",
+        "G": "nbias",
+        "S": "vss"
+      }
+    },
+    {
+      "refdes": "V_DD",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -170000,
+        "y": -30000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VDD"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vdd"
+      }
+    },
+    {
+      "refdes": "V_INN",
+      "symbol": "analog_basic:vsin",
+      "origin": {
+        "x": 170000,
+        "y": -30000
+      },
+      "transform": "R0",
+      "params": {
+        "ac_mag": "0.5",
+        "ac_phase": "180",
+        "dc": "VCM",
+        "freq": "1meg",
+        "phase": "180",
+        "va": "1m",
+        "vo": "VCM"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vinn"
+      }
+    },
+    {
+      "refdes": "V_INP",
+      "symbol": "analog_basic:vsin",
+      "origin": {
+        "x": -210000,
+        "y": -30000
+      },
+      "transform": "R0",
+      "params": {
+        "ac_mag": "0.5",
+        "ac_phase": "0",
+        "dc": "VCM",
+        "freq": "1meg",
+        "phase": "0",
+        "va": "1m",
+        "vo": "VCM"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vinp"
+      }
+    }
+  ],
+  "wires": [
+    {
+      "p0": {
+        "x": -120000,
+        "y": -60000
+      },
+      "p1": {
+        "x": -120000,
+        "y": -50000
+      },
+      "net_hint": "nbias",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -120000,
+        "y": -50000
+      },
+      "p1": {
+        "x": -80000,
+        "y": -50000
+      },
+      "net_hint": "nbias",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -90000,
+        "y": -80000
+      },
+      "p1": {
+        "x": -80000,
+        "y": -80000
+      },
+      "net_hint": "nbias",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -90000,
+        "y": 0
+      },
+      "p1": {
+        "x": -70000,
+        "y": 0
+      },
+      "net_hint": "vinp",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -80000,
+        "y": -80000
+      },
+      "p1": {
+        "x": -80000,
+        "y": -50000
+      },
+      "net_hint": "nbias",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -80000,
+        "y": -80000
+      },
+      "p1": {
+        "x": -30000,
+        "y": -80000
+      },
+      "net_hint": "nbias",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": -40000
+      },
+      "p1": {
+        "x": -40000,
+        "y": -20000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": -40000
+      },
+      "p1": {
+        "x": 0,
+        "y": -40000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 20000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 40000
+      },
+      "net_hint": "n1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 40000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 60000
+      },
+      "net_hint": "n1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 40000
+      },
+      "p1": {
+        "x": 0,
+        "y": 40000
+      },
+      "net_hint": "n1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 100000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 120000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 120000
+      },
+      "p1": {
+        "x": 0,
+        "y": 120000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -10000,
+        "y": 80000
+      },
+      "p1": {
+        "x": 0,
+        "y": 80000
+      },
+      "net_hint": "n1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": -60000
+      },
+      "p1": {
+        "x": 0,
+        "y": -40000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": -40000
+      },
+      "p1": {
+        "x": 40000,
+        "y": -40000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 40000
+      },
+      "p1": {
+        "x": 0,
+        "y": 80000
+      },
+      "net_hint": "n1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 80000
+      },
+      "p1": {
+        "x": 10000,
+        "y": 80000
+      },
+      "net_hint": "n1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 0,
+        "y": 120000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 120000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": -40000
+      },
+      "p1": {
+        "x": 40000,
+        "y": -20000
+      },
+      "net_hint": "vtail",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 20000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 40000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 40000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 60000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 40000
+      },
+      "p1": {
+        "x": 110000,
+        "y": 40000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 40000,
+        "y": 100000
+      },
+      "p1": {
+        "x": 40000,
+        "y": 120000
+      },
+      "net_hint": "vdd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 70000,
+        "y": 0
+      },
+      "p1": {
+        "x": 90000,
+        "y": 0
+      },
+      "net_hint": "vinn",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 110000,
+        "y": 40000
+      },
+      "p1": {
+        "x": 130000,
+        "y": 40000
+      },
+      "net_hint": "vout",
+      "bus_width": 1
+    }
+  ],
+  "junctions": [
+    {
+      "pos": {
+        "x": -120000,
+        "y": -50000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -80000,
+        "y": -80000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -40000,
+        "y": 40000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 0,
+        "y": -40000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 0,
+        "y": 80000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 40000,
+        "y": 40000
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": 110000,
+        "y": 40000
+      },
+      "explicit": true
+    }
+  ],
+  "labels": [
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -170000,
+        "y": -10000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -120000,
+        "y": -10000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -50000,
+        "y": 80000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 0,
+        "y": 120000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": 50000,
+        "y": 80000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vinn",
+      "pos": {
+        "x": 170000,
+        "y": -10000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vinp",
+      "pos": {
+        "x": -210000,
+        "y": -10000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -210000,
+        "y": -50000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -170000,
+        "y": -50000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -130000,
+        "y": -80000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -120000,
+        "y": -100000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -30000,
+        "y": 0
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 0,
+        "y": -100000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 10000,
+        "y": -80000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 30000,
+        "y": 0
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 110000,
+        "y": 0
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 170000,
+        "y": -50000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    }
+  ],
+  "ports": [
+    {
+      "name": "vinn",
+      "direction": "input",
+      "pos": {
+        "x": 90000,
+        "y": 0
+      },
+      "bus_width": 1
+    },
+    {
+      "name": "vinp",
+      "direction": "input",
+      "pos": {
+        "x": -90000,
+        "y": 0
+      },
+      "bus_width": 1
+    },
+    {
+      "name": "vout",
+      "direction": "output",
+      "pos": {
+        "x": 130000,
+        "y": 40000
+      },
+      "bus_width": 1
+    }
+  ],
+  "analyses": [
+    {
+      "id": "ac",
+      "kind": "ac",
+      "enabled": true,
+      "config": {
+        "f_start": "1",
+        "f_stop": "10G",
+        "points_per_decade": 20,
+        "probes": [
+          "v(vout)"
+        ],
+        "sweep": "dec"
+      }
+    },
+    {
+      "id": "op",
+      "kind": "op",
+      "enabled": true
+    },
+    {
+      "id": "tran",
+      "kind": "tran",
+      "enabled": true,
+      "config": {
+        "probes": [
+          "v(vout)",
+          "v(vinp)",
+          "v(vinn)"
+        ],
+        "t_step": "1n",
+        "t_stop": "5u"
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "id": "status",
+      "pos": {
+        "x": -210000,
+        "y": -90000
+      },
+      "text": "Illustrative sizing - not yet simulator-verified",
+      "style": "note"
+    },
+    {
+      "id": "title",
+      "pos": {
+        "x": -210000,
+        "y": 150000
+      },
+      "text": "Differential amplifier with current-mirror load (IHP SG13G2)",
+      "style": "title"
+    }
+  ]
+}

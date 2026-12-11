@@ -1,0 +1,589 @@
+{
+  "schema": "rustschem.sheet.v1",
+  "name": "lna_28ghz_em",
+  "pdk": "ihp-sg13g2",
+  "description": "28 GHz IHP SG13G2 inductively degenerated cascode LNA (M1 common-source, M2 cascode) with RustEMS EM-backed 1-turn TopMetal2 spirals L_g/L_s/L_d (geometry reused from the RustEMS evolved 28 GHz LNA example: L_b->L_g, L_e->L_s, L_c->L_d; EM source paths are relative to the RustSchem workspace root inside the RustEDA superproject), MIM DC blocks, 50-ohm RF ports P1/P2. Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "grid_mgu": 10000,
+  "params": {
+    "Lm": "0.13u",
+    "VB": "0.62",
+    "VDD": "1.2",
+    "W1": "32u",
+    "W2": "32u"
+  },
+  "instances": [
+    {
+      "refdes": "C_in",
+      "symbol": "ihp:cmim",
+      "origin": {
+        "x": -180000,
+        "y": 0
+      },
+      "transform": "R90",
+      "params": {
+        "l": "18u",
+        "w": "18u"
+      },
+      "pin_nets": {
+        "N": "ngi",
+        "P": "rfin"
+      }
+    },
+    {
+      "refdes": "C_out",
+      "symbol": "ihp:cmim",
+      "origin": {
+        "x": 40000,
+        "y": 80000
+      },
+      "transform": "R90",
+      "params": {
+        "l": "5.2u",
+        "w": "5.2u"
+      },
+      "pin_nets": {
+        "N": "rfout",
+        "P": "nd"
+      }
+    },
+    {
+      "refdes": "L_d",
+      "symbol": "rf_ems:em_spiral_ind",
+      "origin": {
+        "x": -40000,
+        "y": 110000
+      },
+      "transform": "R0",
+      "pin_nets": {
+        "P1": "vdd",
+        "P2": "nd"
+      },
+      "em_block": {
+        "source": "../RustEMS/examples/ihp_28ghz_lna_rsi/evolved/L_c.gds",
+        "stackup": "ihp-sg13g2",
+        "ports": "../RustEMS/examples/ihp_28ghz_lna_rsi/evolved/L_c.ports.json",
+        "tier": "auto",
+        "params": {
+          "outer_radius_um": 58.17,
+          "turns": 1.0,
+          "width_um": 6.235
+        },
+        "port_map": {
+          "P1": "P1",
+          "P2": "P2"
+        },
+        "f_start_ghz": 1.0,
+        "f_stop_ghz": 55.0,
+        "points": 55
+      }
+    },
+    {
+      "refdes": "L_g",
+      "symbol": "rf_ems:em_spiral_ind",
+      "origin": {
+        "x": -120000,
+        "y": 0
+      },
+      "transform": "R90",
+      "pin_nets": {
+        "P1": "ngi",
+        "P2": "g1"
+      },
+      "em_block": {
+        "source": "../RustEMS/examples/ihp_28ghz_lna_rsi/evolved/L_b.gds",
+        "stackup": "ihp-sg13g2",
+        "ports": "../RustEMS/examples/ihp_28ghz_lna_rsi/evolved/L_b.ports.json",
+        "tier": "auto",
+        "params": {
+          "outer_radius_um": 84.665,
+          "turns": 1.0,
+          "width_um": 5.54
+        },
+        "port_map": {
+          "P1": "P1",
+          "P2": "P2"
+        },
+        "f_start_ghz": 1.0,
+        "f_stop_ghz": 55.0,
+        "points": 55
+      }
+    },
+    {
+      "refdes": "L_s",
+      "symbol": "rf_ems:em_spiral_ind",
+      "origin": {
+        "x": -40000,
+        "y": -50000
+      },
+      "transform": "R0",
+      "pin_nets": {
+        "P1": "ns",
+        "P2": "vss"
+      },
+      "em_block": {
+        "source": "../RustEMS/examples/ihp_28ghz_lna_rsi/evolved/L_e.gds",
+        "stackup": "ihp-sg13g2",
+        "ports": "../RustEMS/examples/ihp_28ghz_lna_rsi/evolved/L_e.ports.json",
+        "tier": "auto",
+        "params": {
+          "outer_radius_um": 23.25,
+          "turns": 1.0,
+          "width_um": 12.0
+        },
+        "port_map": {
+          "P1": "P1",
+          "P2": "P2"
+        },
+        "f_start_ghz": 1.0,
+        "f_stop_ghz": 55.0,
+        "points": 55
+      }
+    },
+    {
+      "refdes": "M1",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -50000,
+        "y": 0
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lm",
+        "ng": "16",
+        "w": "W1"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "nc",
+        "G": "g1",
+        "S": "ns"
+      }
+    },
+    {
+      "refdes": "M2",
+      "symbol": "ihp:sg13_lv_nmos",
+      "origin": {
+        "x": -50000,
+        "y": 50000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "Lm",
+        "ng": "16",
+        "w": "W2"
+      },
+      "pin_nets": {
+        "B": "vss",
+        "D": "nd",
+        "G": "vdd",
+        "S": "nc"
+      }
+    },
+    {
+      "refdes": "P1",
+      "symbol": "rf_ems:rf_port",
+      "origin": {
+        "x": -220000,
+        "y": -20000
+      },
+      "transform": "R0",
+      "params": {
+        "freq": "28G",
+        "num": "1",
+        "pwr_dbm": "-30",
+        "z0": "50"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "rfin"
+      }
+    },
+    {
+      "refdes": "P2",
+      "symbol": "rf_ems:rf_port",
+      "origin": {
+        "x": 100000,
+        "y": 60000
+      },
+      "transform": "R0",
+      "params": {
+        "num": "2",
+        "z0": "50"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "rfout"
+      }
+    },
+    {
+      "refdes": "R_B",
+      "symbol": "ihp:rhigh",
+      "origin": {
+        "x": -90000,
+        "y": -40000
+      },
+      "transform": "R0",
+      "params": {
+        "l": "20u",
+        "w": "0.5u"
+      },
+      "pin_nets": {
+        "N": "vbias",
+        "P": "g1"
+      }
+    },
+    {
+      "refdes": "V_B",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -280000,
+        "y": -30000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VB"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vbias"
+      }
+    },
+    {
+      "refdes": "V_DD",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -280000,
+        "y": 60000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "VDD"
+      },
+      "pin_nets": {
+        "N": "vss",
+        "P": "vdd"
+      }
+    }
+  ],
+  "wires": [
+    {
+      "p0": {
+        "x": -220000,
+        "y": 0
+      },
+      "p1": {
+        "x": -200000,
+        "y": 0
+      },
+      "net_hint": "rfin",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -160000,
+        "y": 0
+      },
+      "p1": {
+        "x": -140000,
+        "y": 0
+      },
+      "net_hint": "ngi",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -100000,
+        "y": 0
+      },
+      "p1": {
+        "x": -90000,
+        "y": 0
+      },
+      "net_hint": "g1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -90000,
+        "y": -20000
+      },
+      "p1": {
+        "x": -90000,
+        "y": 0
+      },
+      "net_hint": "g1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -90000,
+        "y": 0
+      },
+      "p1": {
+        "x": -70000,
+        "y": 0
+      },
+      "net_hint": "g1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": -30000
+      },
+      "p1": {
+        "x": -40000,
+        "y": -20000
+      },
+      "net_hint": "ns",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 20000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 30000
+      },
+      "net_hint": "nc",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 70000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 80000
+      },
+      "net_hint": "nd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 80000
+      },
+      "p1": {
+        "x": -40000,
+        "y": 90000
+      },
+      "net_hint": "nd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -40000,
+        "y": 80000
+      },
+      "p1": {
+        "x": 20000,
+        "y": 80000
+      },
+      "net_hint": "nd",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": 60000,
+        "y": 80000
+      },
+      "p1": {
+        "x": 100000,
+        "y": 80000
+      },
+      "net_hint": "rfout",
+      "bus_width": 1
+    }
+  ],
+  "junctions": [
+    {
+      "pos": {
+        "x": -90000,
+        "y": 0
+      },
+      "explicit": true
+    },
+    {
+      "pos": {
+        "x": -40000,
+        "y": 80000
+      },
+      "explicit": true
+    }
+  ],
+  "labels": [
+    {
+      "name": "vbias",
+      "pos": {
+        "x": -280000,
+        "y": -10000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vbias",
+      "pos": {
+        "x": -90000,
+        "y": -60000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -280000,
+        "y": 80000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -70000,
+        "y": 50000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vdd",
+      "pos": {
+        "x": -40000,
+        "y": 130000
+      },
+      "kind": "supply",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -280000,
+        "y": -50000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -280000,
+        "y": 40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -220000,
+        "y": -40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -40000,
+        "y": -70000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -30000,
+        "y": 0
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -30000,
+        "y": 50000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 100000,
+        "y": 40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    }
+  ],
+  "ports": [],
+  "analyses": [
+    {
+      "id": "sp",
+      "kind": "sp",
+      "enabled": true,
+      "config": {
+        "em_model": "touchstone",
+        "f_start_ghz": 1.0,
+        "f_stop_ghz": 50.0,
+        "noise": true,
+        "points": 99,
+        "ports": [
+          "P1",
+          "P2"
+        ]
+      }
+    },
+    {
+      "id": "tran",
+      "kind": "tran",
+      "enabled": true,
+      "config": {
+        "em_model": "vector_fit",
+        "probes": [
+          "v(rfout)"
+        ],
+        "t_step": "0.2p",
+        "t_stop": "500p"
+      }
+    }
+  ],
+  "annotations": [
+    {
+      "id": "em",
+      "pos": {
+        "x": -280000,
+        "y": -100000
+      },
+      "text": "L_g/L_s/L_d: RustEMS 1-turn TopMetal2 spirals, Touchstone (.sp) / passive vector-fit (.tran)",
+      "style": "note"
+    },
+    {
+      "id": "status",
+      "pos": {
+        "x": -280000,
+        "y": -120000
+      },
+      "text": "Illustrative sizing - MOS re-tuning of HBT-evolved spirals pending",
+      "style": "note"
+    },
+    {
+      "id": "title",
+      "pos": {
+        "x": -280000,
+        "y": 160000
+      },
+      "text": "28 GHz cascode LNA with RustEMS EM-backed spirals (IHP SG13G2)",
+      "style": "title"
+    }
+  ]
+}
