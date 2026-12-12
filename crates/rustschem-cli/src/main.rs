@@ -21,7 +21,11 @@ use rustschem_core::{
     Diagnostic, EditBatch, ErcReport, ResourceLimits, SchemError, SchemResult, SchematicDb,
     Severity, TransactionLog, resolve_all_params,
 };
-use rustschem_formats::{read_rschem_file, write_rschem_file};
+use rustschem_formats::{
+    ImportResult, NetlistDialect, NetlistOptions, PdkKind, ProcessCorner, export_xschem_str,
+    generate_netlist, import_qucs_str, import_spice_str, import_xschem_str, read_rschem_file,
+    write_rschem_file,
+};
 use rustschem_layout::{
     AutoLayoutConfig, AutoLayoutReport, InstanceDiff, RouteStats, SchematicDiff,
     auto_layout_schematic, diff_schematics, route_schematic_astar, run_sheet_erc,
@@ -59,7 +63,17 @@ Getting Started:
   rustschem render fixtures/canonical/diff_amp.rschem --out diff_amp.pdf --theme paper-light
 
   # Probe native (RustSpice/RustEMS) and external simulators:
-  rustschem simulators probe --format json";
+  rustschem simulators probe --format json
+
+  # Netlist a sheet for ngspice / Xyce / Spectre / CDL (LVS) / Verilog:
+  rustschem netlist amp.rschem --dialect ngspice --out amp.cir --format json
+
+  # Import xschem / Qucs-S schematics or SPICE / CDL netlists (refuses TCL, never overwrites):
+  rustschem import --from xschem amp.sch --out amp.rschem --format json
+  rustschem import --from spice amp.cir --out amp.rschem --auto-layout --format json
+
+  # Export to xschem, a netlist dialect, or a publication figure:
+  rustschem export amp.rschem --to xschem --out amp.sch --format json";
 
 const METADATA_ON_CPU: &str = "metadata command runs on CPU";
 
@@ -356,6 +370,66 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         strict_symbols: bool,
     },
+    /// Generate a deterministic SPICE-family, Spectre, CDL, or Verilog netlist from a sheet.
+    Netlist {
+        /// Path to the input `.rschem` schematic file.
+        sheet: PathBuf,
+        /// Target netlist dialect.
+        #[arg(long, value_enum)]
+        dialect: DialectArg,
+        /// Process corner (`tt`, `ss`, `ff`, `sf`, `fs`).
+        #[arg(long, default_value = "tt")]
+        corner: String,
+        /// Override the sheet PDK (`ihp-sg13g2`, `sky130A`, `gf180mcuD`).
+        #[arg(long)]
+        pdk: Option<String>,
+        /// Emit the PDK model `.lib` / `.include` cards for the selected corner.
+        #[arg(long, default_value_t = false)]
+        include_pdk_libs: bool,
+        /// Omit analysis cards (`.op`, `.ac`, `.tran`, ...).
+        #[arg(long, default_value_t = false)]
+        no_analyses: bool,
+        /// Write the netlist to this file (atomically) instead of inlining it in the envelope.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Import an xschem / Qucs-S schematic or a SPICE / CDL netlist into a `.rschem` sheet.
+    Import {
+        /// Source format.
+        #[arg(long, value_enum)]
+        from: ImportFormat,
+        /// Input file.
+        input: PathBuf,
+        /// Output `.rschem` path (written atomically).
+        #[arg(long)]
+        out: PathBuf,
+        /// Sheet name (default: the name recorded by a RustSchem xschem export, else the input file stem).
+        #[arg(long)]
+        name: Option<String>,
+        /// Run Razavi auto-placement + A* routing after import (for coordinate-free netlists).
+        #[arg(long, default_value_t = false)]
+        auto_layout: bool,
+        /// Overwrite an existing output file.
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
+    /// Export a sheet to xschem, a netlist dialect, or a vector/raster figure.
+    Export {
+        /// Path to the input `.rschem` schematic file.
+        sheet: PathBuf,
+        /// Target format.
+        #[arg(long, value_enum)]
+        to: ExportFormat,
+        /// Output file (written atomically for text formats).
+        #[arg(long)]
+        out: PathBuf,
+        /// Process corner for netlist exports.
+        #[arg(long, default_value = "tt")]
+        corner: String,
+        /// Theme for figure exports (`paper-light`, `publication-bw`, `signal-forge-dark`).
+        #[arg(long, default_value = "paper-light")]
+        theme: String,
+    },
     /// Inspect built-in clean-room Razavi, RF/EM, and PDK symbol library.
     Symbols {
         #[command(subcommand)]
@@ -379,6 +453,9 @@ impl Commands {
             Self::Erc { .. } => ("erc", "ERC runs on CPU"),
             Self::Diff { .. } => ("diff", "structural diff runs on CPU"),
             Self::Render { .. } => ("render", METADATA_ON_CPU),
+            Self::Netlist { .. } => ("netlist", "netlisting runs on CPU"),
+            Self::Import { .. } => ("import", "format import runs on CPU"),
+            Self::Export { .. } => ("export", "format export runs on CPU"),
             Self::Symbols {
                 action: SymbolsAction::List { .. },
             } => ("symbols.list", METADATA_ON_CPU),
@@ -894,6 +971,41 @@ fn main() -> ExitCode {
                 strict_symbols,
             },
         ),
+        Commands::Netlist {
+            sheet,
+            dialect,
+            corner,
+            pdk,
+            include_pdk_libs,
+            no_analyses,
+            out,
+        } => run_netlist(
+            &ctx,
+            &NetlistArgs {
+                sheet,
+                dialect,
+                corner,
+                pdk,
+                include_pdk_libs,
+                no_analyses,
+                out,
+            },
+        ),
+        Commands::Import {
+            from,
+            input,
+            out,
+            name,
+            auto_layout,
+            force,
+        } => run_import(&ctx, from, &input, &out, name, auto_layout, force),
+        Commands::Export {
+            sheet,
+            to,
+            out,
+            corner,
+            theme,
+        } => run_export(&ctx, &sheet, to, &out, &corner, &theme),
         Commands::Symbols {
             action: SymbolsAction::List { category },
         } => run_symbols_list(&ctx, category.as_deref()),
@@ -1376,6 +1488,421 @@ fn run_render(ctx: &Ctx, args: &RenderArgs) -> CmdResult {
         );
     }
     ctx.emit("render", true, "ok", render_device, payload);
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3: netlist / import / export
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum DialectArg {
+    Rustspice,
+    Ngspice,
+    Xyce,
+    Spectre,
+    Cdl,
+    Verilog,
+}
+
+impl DialectArg {
+    const fn dialect(self) -> NetlistDialect {
+        match self {
+            Self::Rustspice => NetlistDialect::RustSpice,
+            Self::Ngspice => NetlistDialect::Ngspice,
+            Self::Xyce => NetlistDialect::Xyce,
+            Self::Spectre => NetlistDialect::Spectre,
+            Self::Cdl => NetlistDialect::Cdl,
+            Self::Verilog => NetlistDialect::Verilog,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ImportFormat {
+    Xschem,
+    Qucs,
+    Spice,
+    Cdl,
+}
+
+impl ImportFormat {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Xschem => "xschem",
+            Self::Qucs => "qucs",
+            Self::Spice => "spice",
+            Self::Cdl => "cdl",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum ExportFormat {
+    Xschem,
+    Spice,
+    Rustspice,
+    Ngspice,
+    Xyce,
+    Cdl,
+    Spectre,
+    Verilog,
+    Svg,
+    Pdf,
+    Png,
+}
+
+impl ExportFormat {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Xschem => "xschem",
+            Self::Spice => "spice",
+            Self::Rustspice => "rustspice",
+            Self::Ngspice => "ngspice",
+            Self::Xyce => "xyce",
+            Self::Cdl => "cdl",
+            Self::Spectre => "spectre",
+            Self::Verilog => "verilog",
+            Self::Svg => "svg",
+            Self::Pdf => "pdf",
+            Self::Png => "png",
+        }
+    }
+
+    const fn dialect(self) -> Option<NetlistDialect> {
+        match self {
+            Self::Spice | Self::Rustspice => Some(NetlistDialect::RustSpice),
+            Self::Ngspice => Some(NetlistDialect::Ngspice),
+            Self::Xyce => Some(NetlistDialect::Xyce),
+            Self::Cdl => Some(NetlistDialect::Cdl),
+            Self::Spectre => Some(NetlistDialect::Spectre),
+            Self::Verilog => Some(NetlistDialect::Verilog),
+            Self::Xschem | Self::Svg | Self::Pdf | Self::Png => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct NetlistArgs {
+    sheet: PathBuf,
+    dialect: DialectArg,
+    corner: String,
+    pdk: Option<String>,
+    include_pdk_libs: bool,
+    no_analyses: bool,
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+struct NetlistPayload {
+    sheet: String,
+    dialect: &'static str,
+    corner: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdk: Option<String>,
+    sha256: String,
+    device_count: usize,
+    subcircuit_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    netlist: Option<String>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+struct ImportPayload {
+    from: &'static str,
+    input: String,
+    out: String,
+    name: String,
+    rev: String,
+    instances: usize,
+    wires: usize,
+    labels: usize,
+    ports: usize,
+    junctions: usize,
+    analyses: usize,
+    params: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_layout: Option<AutoLayoutReport>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+struct ExportPayload {
+    sheet: String,
+    to: &'static str,
+    out: String,
+    bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theme: Option<String>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// Write a UTF-8 text artifact atomically (synced sibling temp file + `rename`).
+fn write_text_atomic(path: &Path, text: &str) -> SchemResult<()> {
+    let file_name = path.file_name().ok_or_else(|| {
+        SchemError::InvalidOp(format!("output path `{}` has no file name", path.display()))
+    })?;
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| io_err(dir, &e))?;
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        file_name.to_string_lossy(),
+        std::process::id()
+    ));
+    let result = fs::File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()
+        })
+        .map_err(|e| io_err(&tmp, &e))
+        .and_then(|()| fs::rename(&tmp, path).map_err(|e| io_err(path, &e)));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Read a bounded UTF-8 input file (size checked against `max_file_bytes` before reading).
+fn read_text_bounded(path: &Path, limits: &ResourceLimits) -> SchemResult<String> {
+    let meta = fs::metadata(path).map_err(|e| io_err(path, &e))?;
+    let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    limits.check_usize("file_bytes", size, limits.max_file_bytes)?;
+    fs::read_to_string(path).map_err(|e| io_err(path, &e))
+}
+
+fn netlist_options(
+    dialect: NetlistDialect,
+    corner: &str,
+    pdk: Option<&str>,
+    include_pdk_libs: bool,
+    include_analyses: bool,
+) -> SchemResult<NetlistOptions> {
+    Ok(NetlistOptions {
+        dialect,
+        corner: ProcessCorner::parse(corner)?,
+        pdk_override: pdk.map(PdkKind::parse).transpose()?,
+        include_analyses,
+        include_pdk_libs,
+        ..NetlistOptions::default()
+    })
+}
+
+fn run_netlist(ctx: &Ctx, args: &NetlistArgs) -> CmdResult {
+    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    let opts = netlist_options(
+        args.dialect.dialect(),
+        &args.corner,
+        args.pdk.as_deref(),
+        args.include_pdk_libs,
+        !args.no_analyses,
+    )?;
+    let out = generate_netlist(&db, &SymbolLibrary::builtin(), &opts)?;
+    if let Some(path) = &args.out {
+        write_text_atomic(path, &out.text)?;
+    }
+    let payload = NetlistPayload {
+        sheet: db.name.clone(),
+        dialect: out.dialect.as_str(),
+        corner: args.corner.to_ascii_lowercase(),
+        pdk: args.pdk.clone().or_else(|| db.pdk.clone()),
+        sha256: out.sha256,
+        device_count: out.device_count,
+        subcircuit_count: out.subcircuit_count,
+        output_path: args.out.as_ref().map(|p| p.display().to_string()),
+        netlist: args.out.is_none().then(|| out.text.clone()),
+        diagnostics: out.diagnostics,
+    };
+    if ctx.text() {
+        match &payload.output_path {
+            Some(path) => println!(
+                "netlisted {} -> {path} ({}, {} devices, {})",
+                payload.sheet, payload.dialect, payload.device_count, payload.sha256
+            ),
+            None => print!("{}", out.text),
+        }
+    }
+    ctx.emit(
+        "netlist",
+        true,
+        "ok",
+        ctx.cpu("netlisting runs on CPU"),
+        payload,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_import(
+    ctx: &Ctx,
+    from: ImportFormat,
+    input: &Path,
+    out: &Path,
+    name: Option<String>,
+    auto_layout: bool,
+    force: bool,
+) -> CmdResult {
+    if out.exists() && !force {
+        return Err(SchemError::InvalidOp(format!(
+            "refusing to overwrite existing file `{}` without `--force`",
+            out.display()
+        ))
+        .into());
+    }
+    let text = read_text_bounded(input, &ctx.limits)?;
+    let sheet_name = name.clone().unwrap_or_else(|| {
+        input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("top")
+            .to_owned()
+    });
+    let ImportResult {
+        mut db,
+        mut diagnostics,
+    } = match from {
+        ImportFormat::Xschem => import_xschem_str(&text, &sheet_name, &ctx.limits)?,
+        ImportFormat::Qucs => import_qucs_str(&text, &sheet_name, &ctx.limits)?,
+        ImportFormat::Spice | ImportFormat::Cdl => {
+            import_spice_str(&text, &sheet_name, &ctx.limits)?
+        }
+    };
+    if let Some(explicit) = name {
+        db.name = explicit;
+    }
+    let report = if auto_layout {
+        let cfg = AutoLayoutConfig {
+            style: LayoutStyle::Razavi.as_str().to_owned(),
+            symmetry: true,
+            route: true,
+            avoid_label_collisions: true,
+        };
+        Some(auto_layout_schematic(
+            &mut db,
+            &SymbolLibrary::builtin(),
+            &cfg,
+        )?)
+    } else {
+        None
+    };
+    diagnostics.truncate(ctx.limits.max_diagnostics);
+    let rev = db.revision_sha256()?;
+    write_rschem_atomic(out, &db)?;
+    let payload = ImportPayload {
+        from: from.as_str(),
+        input: input.display().to_string(),
+        out: out.display().to_string(),
+        name: db.name.clone(),
+        rev,
+        instances: db.instances.len(),
+        wires: db.wires.len(),
+        labels: db.labels.len(),
+        ports: db.ports.len(),
+        junctions: db.junctions.len(),
+        analyses: db.analyses.len(),
+        params: db.params.len(),
+        auto_layout: report,
+        diagnostics,
+    };
+    if ctx.text() {
+        println!(
+            "imported {} ({}) -> {}: {} instances, {} wires, {} analyses, {} diagnostics ({})",
+            payload.input,
+            payload.from,
+            payload.out,
+            payload.instances,
+            payload.wires,
+            payload.analyses,
+            payload.diagnostics.len(),
+            payload.rev
+        );
+    }
+    ctx.emit(
+        "import",
+        true,
+        "ok",
+        ctx.cpu("format import runs on CPU"),
+        payload,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_export(
+    ctx: &Ctx,
+    sheet: &Path,
+    to: ExportFormat,
+    out: &Path,
+    corner: &str,
+    theme: &str,
+) -> CmdResult {
+    let db = read_rschem_file(sheet, &ctx.limits)?;
+    let symbols = SymbolLibrary::builtin();
+    let mut sha256 = None;
+    let mut device_count = None;
+    let mut used_theme = None;
+    let mut diagnostics = Vec::new();
+    let mut device = ctx.cpu("format export runs on CPU");
+    match (to, to.dialect()) {
+        (_, Some(dialect)) => {
+            let opts = netlist_options(dialect, corner, None, false, true)?;
+            let net = generate_netlist(&db, &symbols, &opts)?;
+            write_text_atomic(out, &net.text)?;
+            sha256 = Some(net.sha256);
+            device_count = Some(net.device_count);
+            diagnostics = net.diagnostics;
+        }
+        (ExportFormat::Xschem, None) => {
+            let text = export_xschem_str(&db, &symbols)?;
+            write_text_atomic(out, &text)?;
+        }
+        (fig, None) => {
+            let ext = out
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ext != fig.as_str() {
+                return Err(SchemError::InvalidOp(format!(
+                    "`--to {}` requires an output path ending in `.{}`",
+                    fig.as_str(),
+                    fig.as_str()
+                ))
+                .into());
+            }
+            let palette = ThemePalette::builtin(theme)?;
+            let dl = build_display_list(&db, &symbols, &palette, &RenderOptions::default())?;
+            let vp = Viewport::fit_bounds(dl.bounds_mgu, 2400, 1600, 0.08);
+            let (_, rep) = export_display_list(out, &dl, &vp, ctx.device)?;
+            device = rep;
+            used_theme = Some(palette.name.clone());
+        }
+    }
+    let bytes = fs::metadata(out).map_err(|e| io_err(out, &e))?.len();
+    let payload = ExportPayload {
+        sheet: db.name.clone(),
+        to: to.as_str(),
+        out: out.display().to_string(),
+        bytes,
+        sha256,
+        device_count,
+        theme: used_theme,
+        diagnostics,
+    };
+    if ctx.text() {
+        println!(
+            "exported {} -> {} ({}, {} bytes)",
+            payload.sheet, payload.out, payload.to, payload.bytes
+        );
+    }
+    ctx.emit("export", true, "ok", device, payload);
     Ok(ExitCode::SUCCESS)
 }
 

@@ -2,7 +2,13 @@
 // SPDX-FileCopyrightText: 2026 RustEDA contributors
 
 //! Canonical `.rschem` / `.rsym` JSON codecs, clean-room `xschem` / `Qucs-S` / SPICE / CDL
-//! importers, and multi-dialect hierarchical netlister.
+//! importers, 3-PDK corner management, and multi-dialect hierarchical netlister.
+
+pub mod netlist;
+pub mod pdk;
+pub mod qucs;
+pub mod spice_import;
+pub mod xschem;
 
 use std::fs;
 use std::path::Path;
@@ -10,6 +16,12 @@ use std::path::Path;
 use rustschem_core::{
     ResourceLimits, SYMBOL_SCHEMA_V1, SchemError, SchemResult, SchematicDb, SymbolDoc,
 };
+
+pub use netlist::{NetlistDialect, NetlistOptions, NetlistOutput, generate_netlist};
+pub use pdk::{PdkKind, ProcessCorner, ResolvedPdkContext, resolve_pdk_context};
+pub use qucs::import_qucs_str;
+pub use spice_import::import_spice_str;
+pub use xschem::{ImportResult, export_xschem_str, import_xschem_str};
 
 /// Read and validate a canonical `.rschem` schematic file from disk.
 pub fn read_rschem_file(path: &Path, limits: &ResourceLimits) -> SchemResult<SchematicDb> {

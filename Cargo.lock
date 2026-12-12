@@ -1123,8 +1123,13 @@ dependencies = [
 name = "rustschem-formats"
 version = "0.1.0"
 dependencies = [
+ "rayon",
  "rustschem-core",
+ "rustschem-layout",
+ "rustschem-symbols",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
