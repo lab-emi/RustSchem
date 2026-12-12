@@ -1,12 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 RustEDA contributors
 
-//! Unified simulator bus, native `RustSpice` & `RustEMS` adapters, TOML plugin registry,
-//! streaming dataset readers, and `rustschem-expr` formula engine.
+//! Unified simulator bus, native `RustSpice` & `RustEMS` adapters, safe `argv`-only TOML plugin
+//! engine, streaming `.raw`/Touchstone/CSV dataset readers, and `rustschem-expr` formula engine.
 
+pub mod bus;
+pub mod dataset;
+pub mod expr;
+pub mod plugin;
 pub mod registry;
+pub mod rustems;
+pub mod rustspice;
 
+pub use bus::{
+    AdjointChainReport, AdjointRequest, EmExtractOptions, EmExtractReport, SimRequest, SimResponse,
+    SimulationBus,
+};
+pub use dataset::{
+    EnvelopeBin, EnvelopeMipMap, PlotBlock, SimDataset, TouchstoneNetwork, TraceKind, TraceVector,
+    build_envelope_mipmap, parse_csv_str, parse_raw_bytes, parse_raw_file, parse_touchstone_file,
+    parse_touchstone_str, s_to_abcd, s_to_y, s_to_z, y_to_s, z_to_s,
+};
+pub use expr::{
+    ExprContext, ExprEvalLimits, ExprValue, WindowKind, builtin_function_names, evaluate_expr,
+    evaluate_expr_scalar,
+};
+pub use plugin::{PluginRunOutput, load_all_simulator_manifests, run_plugin_manifest};
 pub use registry::{
     SimulatorKind, SimulatorManifest, SimulatorProbeReport, builtin_simulator_manifests,
-    probe_simulator,
+    probe_simulator, resolve_simulator_executable,
+};
+pub use rustems::{
+    EmBlockArtifact, EmCacheConfig, EmParamGradEntry, RustEmsAdapter, RustEmsAdjointResult,
+};
+pub use rustspice::{
+    DcAdjointEntry, OpDeviceMetrics, RustSpiceAdapter, RustSpiceRunOptions, RustSpiceRunResult,
+    SpAnalysisJson, SweepPointResult, TunerCancellation,
 };

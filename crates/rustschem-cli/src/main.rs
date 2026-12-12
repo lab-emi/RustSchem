@@ -35,7 +35,17 @@ use rustschem_render::{
     OverlayData, RenderOptions, ThemePalette, Viewport, build_display_list, render_cpu_rgba,
     write_pdf_file, write_svg_file,
 };
-use rustschem_sim::{SimulatorProbeReport, builtin_simulator_manifests, probe_simulator};
+use rustschem_sim::bus::ChainedEmGradient;
+use rustschem_sim::plugin::{
+    ManifestSource, load_all_simulator_manifests_with_source, validate_plugin_manifest,
+};
+use rustschem_sim::rustems::EmCacheConfig;
+use rustschem_sim::rustspice::{DcAdjointEntry, OpDeviceMetrics};
+use rustschem_sim::{
+    AdjointRequest, EmBlockArtifact, EmExtractOptions, ExprContext, ExprEvalLimits, ExprValue,
+    SimRequest, SimulationBus, SimulatorProbeReport, evaluate_expr, parse_csv_str, parse_raw_file,
+    parse_touchstone_file, probe_simulator,
+};
 use rustschem_symbols::SymbolLibrary;
 use serde::Serialize;
 
@@ -73,9 +83,21 @@ Getting Started:
   rustschem import --from spice amp.cir --out amp.rschem --auto-layout --format json
 
   # Export to xschem, a netlist dialect, or a publication figure:
-  rustschem export amp.rschem --to xschem --out amp.sch --format json";
+  rustschem export amp.rschem --to xschem --out amp.sch --format json
+
+  # Simulate natively on RustSpice with cached RustEMS EM co-simulation (.sp Touchstone + .tran Vector-Fit):
+  rustschem sim fixtures/canonical/lna_28ghz_em.rschem --with-em --fit-passive-em --format json
+
+  # Extract / cache EM blocks, chained EM+SPICE adjoint, and dataset measurements:
+  rustschem em-extract amp.rschem --refdes L_g --fit-spice --overlay --format json
+  rustschem adjoint amp.rschem --target 'db(s21)' --with-em --em-params L_g=params.json --format json
+  rustschem measure out.raw --expr 'max(db(v(out)))' --format json";
 
 const METADATA_ON_CPU: &str = "metadata command runs on CPU";
+const SIM_DELEGATED: &str =
+    "orchestration runs on CPU; device selection is delegated to the simulator subprocess";
+const EM_DELEGATED: &str =
+    "orchestration runs on CPU; device selection is delegated to the rustems subprocess";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum CliDevice {
@@ -435,11 +457,149 @@ enum Commands {
         #[command(subcommand)]
         action: SymbolsAction,
     },
-    /// List or probe registered circuit, EM, and digital simulators.
+    /// List or probe registered circuit, EM, and digital simulators (built-in + TOML plugins).
     Simulators {
         #[command(subcommand)]
         action: SimulatorsAction,
     },
+    /// Netlist and simulate a sheet on native RustSpice or a TOML simulator plugin, with optional
+    /// cached RustEMS EM co-simulation.
+    Sim(Box<SimArgs>),
+    /// Extract (or fetch from the SHA-256 cache) RustEMS models of EM-backed instances.
+    EmExtract {
+        /// Path to the `.rschem` sheet.
+        sheet: PathBuf,
+        /// Only extract this EM-backed instance.
+        #[arg(long)]
+        refdes: Option<String>,
+        /// Also synthesize a strictly passive Vector-Fit SPICE `.subckt` macromodel.
+        #[arg(long, default_value_t = false)]
+        fit_spice: bool,
+        /// Also export a current-density overlay JSON.
+        #[arg(long, default_value_t = false)]
+        overlay: bool,
+        /// EM cache directory (default `.work/rustschem-cache/em`).
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Per-solve timeout in seconds.
+        #[arg(long, default_value_t = 900)]
+        timeout_secs: u64,
+        /// Also write the payload JSON to this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// DC node-voltage adjoint or chained EM + circuit S-parameter adjoint sensitivities.
+    Adjoint(Box<AdjointArgs>),
+    /// Evaluate `rustschem-expr` measurement formulas on a `.raw`, Touchstone, or CSV dataset.
+    Measure {
+        /// Dataset file (`.raw`, `.sNp`, `.csv`).
+        dataset: PathBuf,
+        /// Formula to evaluate (repeatable).
+        #[arg(long = "expr", required = true)]
+        exprs: Vec<String>,
+        /// Active plot by index or (case-insensitive) name substring.
+        #[arg(long)]
+        plot: Option<String>,
+    },
+}
+
+#[derive(clap::Args, Debug)]
+struct SimArgs {
+    /// Path to the `.rschem` sheet.
+    sheet: PathBuf,
+    /// Simulator backend (`rustspice`, `ngspice`, `xyce`, or a TOML plugin name).
+    #[arg(long, default_value = "rustspice")]
+    backend: String,
+    /// Extract EM-backed instances with RustEMS (cached) and co-simulate them.
+    #[arg(long, default_value_t = false)]
+    with_em: bool,
+    /// Also synthesize passive Vector-Fit `.subckt` macromodels for EM blocks.
+    #[arg(long, default_value_t = false)]
+    fit_passive_em: bool,
+    /// Process corner (`tt`, `ss`, `ff`, `sf`, `fs`).
+    #[arg(long, default_value = "tt")]
+    corner: String,
+    /// Override the sheet PDK.
+    #[arg(long)]
+    pdk: Option<String>,
+    /// Emit the PDK model `.lib` / `.include` cards.
+    #[arg(long, default_value_t = false)]
+    include_pdk_libs: bool,
+    /// Restrict analyses (`op,dc,ac,tran,noise,sp` or analysis ids).
+    #[arg(long, value_delimiter = ',')]
+    analysis: Vec<String>,
+    /// Netlist parameter override `KEY=VALUE` (`R1.r=2k`, `VDD=1.8`; repeatable).
+    #[arg(long = "param", value_name = "KEY=VALUE")]
+    params: Vec<String>,
+    /// Extra OpenVAF `.osdi` compact model (repeatable).
+    #[arg(long)]
+    osdi: Vec<PathBuf>,
+    /// Extra SPICE `.include` file, e.g. `.model` cards (repeatable).
+    #[arg(long)]
+    include: Vec<PathBuf>,
+    /// Run directory for decks and results (default `.work/rustschem/sim/<sheet>`).
+    #[arg(long)]
+    out_dir: Option<PathBuf>,
+    /// EM cache directory (default `.work/rustschem-cache/em`).
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+    /// Project directory searched for `.rustschem/simulators/*.toml` plugins (default: CWD).
+    #[arg(long)]
+    project_dir: Option<PathBuf>,
+    /// Also write the payload JSON summary to this file.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Per-subprocess timeout in seconds.
+    #[arg(long, default_value_t = 300)]
+    timeout_secs: u64,
+    /// Include exact `.sp` circuit adjoints `dS/dY_EM` in the RustSpice `--sp-json` output.
+    #[arg(long, default_value_t = false)]
+    sp_adjoint: bool,
+}
+
+#[derive(clap::Args, Debug)]
+struct AdjointArgs {
+    /// Path to the `.rschem` sheet.
+    sheet: PathBuf,
+    /// Node voltage (`v(out)` / `out`) or RF figure of merit (`s21`, `db(s21)`, `s(1,1)`).
+    #[arg(long)]
+    target: String,
+    /// Chain RustEMS geometry/material adjoints through the RustSpice `.sp` circuit adjoint.
+    #[arg(long, default_value_t = false)]
+    with_em: bool,
+    /// `REFDES=params.json` (`rustems.params.v1`) for an EM block to differentiate (repeatable).
+    #[arg(long = "em-params", value_name = "REFDES=PARAMS.json")]
+    em_params: Vec<String>,
+    /// Process corner.
+    #[arg(long, default_value = "tt")]
+    corner: String,
+    /// Override the sheet PDK.
+    #[arg(long)]
+    pdk: Option<String>,
+    /// Emit the PDK model `.lib` / `.include` cards.
+    #[arg(long, default_value_t = false)]
+    include_pdk_libs: bool,
+    /// Netlist parameter override `KEY=VALUE` (repeatable).
+    #[arg(long = "param", value_name = "KEY=VALUE")]
+    params: Vec<String>,
+    /// Extra OpenVAF `.osdi` compact model (repeatable).
+    #[arg(long)]
+    osdi: Vec<PathBuf>,
+    /// Extra SPICE `.include` file (repeatable).
+    #[arg(long)]
+    include: Vec<PathBuf>,
+    /// Run directory (default `.work/rustschem/adjoint/<sheet>`).
+    #[arg(long)]
+    out_dir: Option<PathBuf>,
+    /// EM cache directory (default `.work/rustschem-cache/em`).
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+    /// Also write the payload JSON report to this file.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Per-subprocess timeout in seconds.
+    #[arg(long, default_value_t = 900)]
+    timeout_secs: u64,
 }
 
 impl Commands {
@@ -465,6 +625,10 @@ impl Commands {
             Self::Simulators {
                 action: SimulatorsAction::Probe,
             } => ("simulators.probe", METADATA_ON_CPU),
+            Self::Sim(_) => ("sim", SIM_DELEGATED),
+            Self::EmExtract { .. } => ("em-extract", EM_DELEGATED),
+            Self::Adjoint(_) => ("adjoint", SIM_DELEGATED),
+            Self::Measure { .. } => ("measure", "measurement evaluation runs on CPU"),
         }
     }
 }
@@ -549,6 +713,9 @@ struct SimulatorListItem {
     kind: rustschem_sim::SimulatorKind,
     netlist_dialect: String,
     capabilities: Vec<String>,
+    source: ManifestSource,
+    /// Whether the manifest passes the static `argv`-only sandbox policy.
+    sandbox_ok: bool,
 }
 
 /// Serializable mirror of [`RouteStats`] for `rusteda.v1` receipts.
@@ -648,6 +815,7 @@ struct Ctx {
     timing: bool,
     t0: Instant,
     device: DeviceChoice,
+    threads: usize,
     limits: ResourceLimits,
 }
 
@@ -889,6 +1057,7 @@ fn main() -> ExitCode {
         timing: cli.timing,
         t0,
         device: CliDevice::resolve(cli.device),
+        threads: cli.threads,
         limits: ResourceLimits::default(),
     };
     if cli.verbose {
@@ -1015,6 +1184,33 @@ fn main() -> ExitCode {
         Commands::Simulators {
             action: SimulatorsAction::Probe,
         } => run_simulators_probe(&ctx),
+        Commands::Sim(args) => run_sim(&ctx, &args),
+        Commands::EmExtract {
+            sheet,
+            refdes,
+            fit_spice,
+            overlay,
+            cache_dir,
+            timeout_secs,
+            out,
+        } => run_em_extract(
+            &ctx,
+            &EmExtractArgs {
+                sheet,
+                refdes,
+                fit_spice,
+                overlay,
+                cache_dir,
+                timeout_secs,
+                out,
+            },
+        ),
+        Commands::Adjoint(args) => run_adjoint(&ctx, &args),
+        Commands::Measure {
+            dataset,
+            exprs,
+            plot,
+        } => run_measure(&ctx, &dataset, &exprs, plot.as_deref()),
     };
     result.unwrap_or_else(|e| {
         let device = e.device.unwrap_or_else(|| ctx.cpu(cpu_reason));
@@ -1938,25 +2134,33 @@ fn run_symbols_list(ctx: &Ctx, category: Option<&str>) -> CmdResult {
     Ok(ExitCode::SUCCESS)
 }
 
+fn current_dir() -> SchemResult<PathBuf> {
+    std::env::current_dir().map_err(|e| SchemError::Io(format!("current directory: {e}")))
+}
+
 fn run_simulators_list(ctx: &Ctx) -> CmdResult {
-    let items: Vec<SimulatorListItem> = builtin_simulator_manifests()
+    let cwd = current_dir()?;
+    let items: Vec<SimulatorListItem> = load_all_simulator_manifests_with_source(Some(&cwd))?
         .into_values()
-        .map(|m| SimulatorListItem {
+        .map(|(m, source)| SimulatorListItem {
+            sandbox_ok: source == ManifestSource::Builtin || validate_plugin_manifest(&m).is_ok(),
             name: m.name,
             display_name: m.display_name,
             kind: m.kind,
             netlist_dialect: m.netlist_dialect,
             capabilities: m.capabilities,
+            source,
         })
         .collect();
     if ctx.text() {
         for item in &items {
             println!(
-                "{:<12} [{:?}] dialect={} caps={}",
+                "{:<12} [{:?}] dialect={} caps={} source={:?}",
                 item.name,
                 item.kind,
                 item.netlist_dialect,
-                item.capabilities.join(",")
+                item.capabilities.join(","),
+                item.source
             );
         }
     }
@@ -1970,13 +2174,52 @@ fn run_simulators_list(ctx: &Ctx) -> CmdResult {
     Ok(ExitCode::SUCCESS)
 }
 
+#[derive(Debug, Serialize)]
+struct SimulatorProbeItem {
+    #[serde(flatten)]
+    report: SimulatorProbeReport,
+    source: ManifestSource,
+    sandbox_ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejected: Option<String>,
+}
+
 fn run_simulators_probe(ctx: &Ctx) -> CmdResult {
-    let reports: Vec<SimulatorProbeReport> = builtin_simulator_manifests()
+    let cwd = current_dir()?;
+    let manifests = load_all_simulator_manifests_with_source(Some(&cwd))?;
+    let reports: Vec<SimulatorProbeItem> = manifests
         .values()
-        .map(probe_simulator)
+        .map(|(m, source)| {
+            // Never spawn a plugin that fails the static sandbox policy, not even to probe it.
+            let rejected = (*source != ManifestSource::Builtin)
+                .then(|| validate_plugin_manifest(m).err())
+                .flatten()
+                .map(|e| e.to_diagnostic().message);
+            let report = if rejected.is_some() {
+                SimulatorProbeReport {
+                    name: m.name.clone(),
+                    display_name: m.display_name.clone(),
+                    kind: m.kind,
+                    netlist_dialect: m.netlist_dialect.clone(),
+                    capabilities: m.capabilities.clone(),
+                    available: false,
+                    resolved_via: None,
+                    version: None,
+                }
+            } else {
+                probe_simulator(m)
+            };
+            SimulatorProbeItem {
+                report,
+                source: *source,
+                sandbox_ok: rejected.is_none(),
+                rejected,
+            }
+        })
         .collect();
     if ctx.text() {
-        for r in &reports {
+        for item in &reports {
+            let r = &item.report;
             let status = if r.available { "OK" } else { "MISSING" };
             println!(
                 "{:<12} {:<7} via={:<22} version={}",
@@ -1993,6 +2236,610 @@ fn run_simulators_probe(ctx: &Ctx) -> CmdResult {
         "ok",
         ctx.cpu(METADATA_ON_CPU),
         reports,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 4: simulation, EM extraction, adjoint, and measurement.
+// ---------------------------------------------------------------------------------------------
+
+fn path_str(p: &Path) -> String {
+    p.display().to_string()
+}
+
+/// Parse repeatable `KEY=VALUE` overrides.
+fn parse_kv(items: &[String], what: &str) -> SchemResult<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for item in items {
+        let (k, v) = item.split_once('=').ok_or_else(|| {
+            SchemError::InvalidOp(format!("{what} `{item}` must have the form KEY=VALUE"))
+        })?;
+        let (k, v) = (k.trim(), v.trim());
+        if k.is_empty() || v.is_empty() {
+            return Err(SchemError::InvalidOp(format!(
+                "{what} `{item}` must have a non-empty key and value"
+            )));
+        }
+        out.insert(k.to_owned(), v.to_owned());
+    }
+    Ok(out)
+}
+
+/// Canonical directory of the sheet file and the nearest enclosing Cargo workspace / repository.
+fn sheet_context(sheet: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let dir = sheet
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let root = dir.as_ref().and_then(|d| {
+        d.ancestors()
+            .find(|a| a.join("Cargo.toml").is_file() || a.join(".git").exists())
+            .map(Path::to_path_buf)
+    });
+    (dir, root)
+}
+
+fn default_run_dir(kind: &str, sheet_name: &str) -> PathBuf {
+    PathBuf::from(".work")
+        .join("rustschem")
+        .join(kind)
+        .join(rustschem_sim::rustems::sanitize_ident(sheet_name))
+}
+
+fn default_cache_dir() -> PathBuf {
+    EmCacheConfig::default().cache_dir
+}
+
+fn device_str(ctx: &Ctx) -> &'static str {
+    DeviceReport::requested_str(ctx.device)
+}
+
+#[derive(Debug, Serialize)]
+struct PlotSummary {
+    index: usize,
+    plot_name: String,
+    num_points: usize,
+    is_complex: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x_name: Option<String>,
+    variables: Vec<String>,
+}
+
+fn plot_summaries(ds: &rustschem_sim::SimDataset) -> Vec<PlotSummary> {
+    ds.plots
+        .iter()
+        .enumerate()
+        .map(|(index, p)| PlotSummary {
+            index,
+            plot_name: p.plot_name.clone(),
+            num_points: p.num_points,
+            is_complex: p.is_complex,
+            x_name: p.x_name.clone(),
+            variables: p.variables.iter().map(|v| v.name.clone()).collect(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Serialize)]
+struct EmSummary {
+    blocks: usize,
+    cache_hits: usize,
+    cache_misses: usize,
+    cache_hit_rate: f64,
+    artifacts: Vec<EmBlockArtifact>,
+}
+
+fn em_summary(artifacts: &[EmBlockArtifact]) -> EmSummary {
+    let hits = artifacts.iter().filter(|a| a.cache_hit).count();
+    EmSummary {
+        blocks: artifacts.len(),
+        cache_hits: hits,
+        cache_misses: artifacts.len() - hits,
+        cache_hit_rate: if artifacts.is_empty() {
+            0.0
+        } else {
+            hits as f64 / artifacts.len() as f64
+        },
+        artifacts: artifacts.to_vec(),
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SpSummary {
+    num_ports: usize,
+    num_frequencies: usize,
+    f_start_hz: f64,
+    f_stop_hz: f64,
+    z0_ohm: Vec<f64>,
+    all_finite: bool,
+    /// Largest `|S_ij|` over all entries and frequencies.
+    max_abs_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    s21_db_max: Option<f64>,
+    s11_db_min: f64,
+}
+
+fn sp_summary(sp: &rustschem_sim::SpAnalysisJson) -> SpSummary {
+    let n = sp.num_ports;
+    let mag = |c: (f64, f64)| c.0.hypot(c.1);
+    let to_db = |m: f64| 20.0 * m.max(1e-300).log10();
+    let all_finite = sp
+        .s_matrices
+        .iter()
+        .flatten()
+        .all(|c| c.0.is_finite() && c.1.is_finite());
+    let max_abs_s = sp
+        .s_matrices
+        .iter()
+        .flatten()
+        .map(|&c| mag(c))
+        .fold(0.0_f64, f64::max);
+    let s21_db_max = (n >= 2).then(|| {
+        sp.s_matrices
+            .iter()
+            .filter_map(|m| m.get(n).copied())
+            .map(|c| to_db(mag(c)))
+            .fold(f64::NEG_INFINITY, f64::max)
+    });
+    let s11_db_min = sp
+        .s_matrices
+        .iter()
+        .filter_map(|m| m.first().copied())
+        .map(|c| to_db(mag(c)))
+        .fold(f64::INFINITY, f64::min);
+    SpSummary {
+        num_ports: n,
+        num_frequencies: sp.frequencies.len(),
+        f_start_hz: sp.frequencies.first().copied().unwrap_or(0.0),
+        f_stop_hz: sp.frequencies.last().copied().unwrap_or(0.0),
+        z0_ohm: sp.z0_ohm.clone(),
+        all_finite,
+        max_abs_s,
+        s21_db_max,
+        s11_db_min,
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct PluginSummary {
+    simulator: String,
+    executable: String,
+    exit_code: i32,
+}
+
+#[derive(Debug, Serialize)]
+struct SimPayload {
+    sheet: String,
+    backend: String,
+    corner: String,
+    netlist_path: String,
+    netlist_paths: Vec<String>,
+    netlist_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raw_path: Option<String>,
+    raw_paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sp_json_path: Option<String>,
+    osdi: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    em: Option<EmSummary>,
+    plots: Vec<PlotSummary>,
+    op_nodes: BTreeMap<String, f64>,
+    op_devices: BTreeMap<String, OpDeviceMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sp: Option<SpSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<PluginSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<u64>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+fn write_payload_json<T: Serialize>(path: &Path, payload: &T) -> SchemResult<()> {
+    let mut text = serde_json::to_string_pretty(payload)
+        .map_err(|e| SchemError::InvalidJson(e.to_string()))?;
+    text.push('\n');
+    write_text_atomic(path, &text)
+}
+
+fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
+    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    let symbols = SymbolLibrary::builtin();
+    let (sheet_dir, workspace_root) = sheet_context(&args.sheet);
+    let cwd = current_dir()?;
+    let req = SimRequest {
+        backend: args.backend.clone(),
+        with_em: args.with_em,
+        fit_passive_em: args.fit_passive_em,
+        include_pdk_libs: args.include_pdk_libs,
+        corner: ProcessCorner::parse(&args.corner)?,
+        pdk_override: args.pdk.as_deref().map(PdkKind::parse).transpose()?,
+        device: device_str(ctx).to_owned(),
+        threads: ctx.threads,
+        work_dir: args
+            .out_dir
+            .clone()
+            .unwrap_or_else(|| default_run_dir("sim", &db.name)),
+        cache_dir: args.cache_dir.clone().unwrap_or_else(default_cache_dir),
+        workspace_root,
+        sheet_dir,
+        project_dir: Some(args.project_dir.clone().unwrap_or(cwd)),
+        param_overrides: parse_kv(&args.params, "--param")?,
+        osdi_paths: args.osdi.clone(),
+        sp_adjoint: args.sp_adjoint,
+        analyses_filter: args.analysis.clone(),
+        extra_includes: args.include.clone(),
+        timeout_secs: args.timeout_secs,
+        cancel: None,
+    };
+    let resp = SimulationBus::new().run_sim(&db, &symbols, &req)?;
+    let payload = SimPayload {
+        sheet: db.name.clone(),
+        backend: resp.backend.clone(),
+        corner: req.corner.as_str().to_owned(),
+        netlist_path: path_str(&resp.netlist_path),
+        netlist_paths: resp.netlist_paths.iter().map(|p| path_str(p)).collect(),
+        netlist_sha256: resp.netlist_sha256.clone(),
+        raw_path: resp.raw_path.as_deref().map(path_str),
+        raw_paths: resp.raw_paths.iter().map(|p| path_str(p)).collect(),
+        sp_json_path: resp.sp_json_path.as_deref().map(path_str),
+        osdi: resp.osdi_paths.iter().map(|p| path_str(p)).collect(),
+        em: (!resp.em_artifacts.is_empty()).then(|| em_summary(&resp.em_artifacts)),
+        plots: plot_summaries(&resp.dataset),
+        op_nodes: resp.op_nodes.clone(),
+        op_devices: resp.op_devices.clone(),
+        sp: resp.sp.as_ref().map(sp_summary),
+        plugin: resp.plugin.as_ref().map(|p| PluginSummary {
+            simulator: p.simulator.clone(),
+            executable: p.executable.clone(),
+            exit_code: p.exit_code,
+        }),
+        elapsed_ms: ctx.timing.then_some(resp.elapsed_ms),
+        diagnostics: resp.diagnostics.clone(),
+    };
+    if let Some(out) = &args.out {
+        write_payload_json(out, &payload)?;
+    }
+    if ctx.text() {
+        println!(
+            "simulated {} on {} ({} deck(s), {} plot(s))",
+            payload.sheet,
+            payload.backend,
+            payload.netlist_paths.len(),
+            payload.plots.len()
+        );
+        if let Some(em) = &payload.em {
+            println!(
+                "EM blocks: {} (cache hits {}/{})",
+                em.blocks, em.cache_hits, em.blocks
+            );
+        }
+        for (node, v) in &payload.op_nodes {
+            println!("  v({node}) = {v:.6e}");
+        }
+        if let Some(sp) = &payload.sp {
+            println!(
+                "  .sp: {}-port, {} points, max|S| = {:.4}",
+                sp.num_ports, sp.num_frequencies, sp.max_abs_s
+            );
+        }
+    }
+    ctx.emit("sim", true, "ok", ctx.cpu(SIM_DELEGATED), payload);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug)]
+struct EmExtractArgs {
+    sheet: PathBuf,
+    refdes: Option<String>,
+    fit_spice: bool,
+    overlay: bool,
+    cache_dir: Option<PathBuf>,
+    timeout_secs: u64,
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+struct EmExtractPayload {
+    sheet: String,
+    cache_dir: String,
+    #[serde(flatten)]
+    em: EmSummary,
+}
+
+fn run_em_extract(ctx: &Ctx, args: &EmExtractArgs) -> CmdResult {
+    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    let (sheet_dir, workspace_root) = sheet_context(&args.sheet);
+    let cache_dir = args.cache_dir.clone().unwrap_or_else(default_cache_dir);
+    let opts = EmExtractOptions {
+        cache: EmCacheConfig {
+            cache_dir: cache_dir.clone(),
+            workspace_root,
+            sheet_dir,
+            device: device_str(ctx).to_owned(),
+            threads: ctx.threads,
+            timeout_secs: args.timeout_secs,
+        },
+        fit_passive_subckt: args.fit_spice,
+        export_overlay: args.overlay,
+        target_refdes: args.refdes.clone(),
+    };
+    let report = SimulationBus::new().extract_em(&db, &opts)?;
+    let payload = EmExtractPayload {
+        sheet: db.name.clone(),
+        cache_dir: path_str(&cache_dir),
+        em: em_summary(&report.artifacts),
+    };
+    if let Some(out) = &args.out {
+        write_payload_json(out, &payload)?;
+    }
+    if ctx.text() {
+        for a in &payload.em.artifacts {
+            println!(
+                "{:<10} {} key={} -> {}",
+                a.refdes,
+                if a.cache_hit { "HIT " } else { "MISS" },
+                &a.cache_key[..16.min(a.cache_key.len())],
+                a.touchstone_path.display()
+            );
+        }
+    }
+    ctx.emit("em-extract", true, "ok", ctx.cpu(EM_DELEGATED), payload);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Serialize)]
+struct AdjointPayload {
+    sheet: String,
+    target: String,
+    mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    netlist_path: Option<String>,
+    num_ports: usize,
+    frequencies_hz: Vec<f64>,
+    dc_gradients: Vec<DcAdjointEntry>,
+    chained_em_gradients: Vec<ChainedEmGradient>,
+    em_artifacts: Vec<EmBlockArtifact>,
+}
+
+fn run_adjoint(ctx: &Ctx, args: &AdjointArgs) -> CmdResult {
+    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    let symbols = SymbolLibrary::builtin();
+    let (sheet_dir, workspace_root) = sheet_context(&args.sheet);
+    let em_params_files = parse_kv(&args.em_params, "--em-params")?
+        .into_iter()
+        .map(|(k, v)| (k, PathBuf::from(v)))
+        .collect();
+    let req = AdjointRequest {
+        target: args.target.clone(),
+        with_em: args.with_em,
+        em_params_files,
+        corner: ProcessCorner::parse(&args.corner)?,
+        pdk_override: args.pdk.as_deref().map(PdkKind::parse).transpose()?,
+        include_pdk_libs: args.include_pdk_libs,
+        device: device_str(ctx).to_owned(),
+        threads: ctx.threads,
+        work_dir: args
+            .out_dir
+            .clone()
+            .unwrap_or_else(|| default_run_dir("adjoint", &db.name)),
+        cache_dir: args.cache_dir.clone().unwrap_or_else(default_cache_dir),
+        workspace_root,
+        sheet_dir,
+        osdi_paths: args.osdi.clone(),
+        param_overrides: parse_kv(&args.params, "--param")?,
+        extra_includes: args.include.clone(),
+        timeout_secs: args.timeout_secs,
+    };
+    let report = SimulationBus::new().run_adjoint(&db, &symbols, &req)?;
+    let payload = AdjointPayload {
+        sheet: db.name.clone(),
+        target: report.target.clone(),
+        mode: report.mode.clone(),
+        netlist_path: report.netlist_path.as_deref().map(path_str),
+        num_ports: report.num_ports,
+        frequencies_hz: report.frequencies_hz.clone(),
+        dc_gradients: report.dc_gradients.clone(),
+        chained_em_gradients: report.chained_em_gradients.clone(),
+        em_artifacts: report.em_artifacts.clone(),
+    };
+    if let Some(out) = &args.out {
+        write_payload_json(out, &payload)?;
+    }
+    if ctx.text() {
+        for g in &payload.dc_gradients {
+            println!(
+                "d{}/d({}.{}) = {:.6e}",
+                payload.target, g.device, g.param, g.gradient
+            );
+        }
+        for g in &payload.chained_em_gradients {
+            println!(
+                "{}.{} @ {:.4e} Hz: d|S21|dB/dp = {:.6e}",
+                g.em_block, g.param_name, g.freq_hz, g.d_s21_db_dp
+            );
+        }
+    }
+    ctx.emit("adjoint", true, "ok", ctx.cpu(SIM_DELEGATED), payload);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Serialize)]
+struct MeasureResult {
+    expr: String,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    re: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    im: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    len: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x_first: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x_last: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y_max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y_first: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y_last: Option<f64>,
+    /// Full `y` values (real part, or magnitude for complex vectors) for vectors up to 1024 points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    values: Option<Vec<f64>>,
+}
+
+#[derive(Debug, Serialize)]
+struct MeasurePayload {
+    dataset: String,
+    format: &'static str,
+    active_plot: usize,
+    plots: Vec<PlotSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    touchstone_ports: Option<usize>,
+    results: Vec<MeasureResult>,
+}
+
+const MEASURE_INLINE_VALUES: usize = 1024;
+
+fn summarize_vec(expr: &str, kind: &'static str, x: &[f64], y: &[f64]) -> MeasureResult {
+    let finite = || y.iter().copied().filter(|v| v.is_finite());
+    MeasureResult {
+        expr: expr.to_owned(),
+        kind,
+        value: None,
+        re: None,
+        im: None,
+        len: Some(y.len()),
+        x_first: x.first().copied(),
+        x_last: x.last().copied(),
+        y_min: finite().reduce(f64::min),
+        y_max: finite().reduce(f64::max),
+        y_first: y.first().copied(),
+        y_last: y.last().copied(),
+        values: (y.len() <= MEASURE_INLINE_VALUES).then(|| y.to_vec()),
+    }
+}
+
+fn measure_result(expr: &str, value: &ExprValue) -> MeasureResult {
+    let scalar = |kind, value, re, im| MeasureResult {
+        expr: expr.to_owned(),
+        kind,
+        value,
+        re,
+        im,
+        len: None,
+        x_first: None,
+        x_last: None,
+        y_min: None,
+        y_max: None,
+        y_first: None,
+        y_last: None,
+        values: None,
+    };
+    match value {
+        ExprValue::ScalarReal(v) => scalar("scalar_real", Some(*v), None, None),
+        ExprValue::ScalarComplex(c) => {
+            scalar("scalar_complex", Some(c.norm()), Some(c.re), Some(c.im))
+        }
+        ExprValue::VecReal { x, y } => summarize_vec(expr, "vec_real", x, y),
+        ExprValue::VecComplex { x, y } => {
+            let mags: Vec<f64> = y.iter().map(|c| c.norm()).collect();
+            summarize_vec(expr, "vec_complex", x, &mags)
+        }
+    }
+}
+
+fn run_measure(ctx: &Ctx, dataset: &Path, exprs: &[String], plot: Option<&str>) -> CmdResult {
+    let ext = dataset
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let is_touchstone = ext.starts_with('s') && ext.ends_with('p') && ext.len() >= 3;
+    let (mut expr_ctx, format) = if is_touchstone {
+        (
+            ExprContext::from_touchstone(parse_touchstone_file(dataset, &ctx.limits)?),
+            "touchstone",
+        )
+    } else if ext == "csv" {
+        let text = read_text_bounded(dataset, &ctx.limits)?;
+        (
+            ExprContext::from_dataset(parse_csv_str(&text, &ctx.limits)?),
+            "csv",
+        )
+    } else {
+        (
+            ExprContext::from_dataset(parse_raw_file(dataset, &ctx.limits)?),
+            "raw",
+        )
+    };
+    if let Some(sel) = plot {
+        let plots = &expr_ctx.dataset.plots;
+        let idx = match sel.trim().parse::<usize>() {
+            Ok(i) if i < plots.len() => i,
+            Ok(i) => {
+                return Err(SchemError::NotFound {
+                    kind: "plot",
+                    name: i.to_string(),
+                }
+                .into());
+            }
+            Err(_) => {
+                let low = sel.trim().to_ascii_lowercase();
+                plots
+                    .iter()
+                    .position(|p| p.plot_name.to_ascii_lowercase().contains(&low))
+                    .ok_or_else(|| SchemError::NotFound {
+                        kind: "plot",
+                        name: sel.to_owned(),
+                    })?
+            }
+        };
+        expr_ctx.active_plot = idx;
+    }
+    let limits = ExprEvalLimits::default();
+    let mut results = Vec::with_capacity(exprs.len());
+    for e in exprs {
+        let value = evaluate_expr(e, &expr_ctx, &limits).map_err(|err| match err {
+            SchemError::InvalidOp(msg) => SchemError::InvalidOp(format!("`{e}`: {msg}")),
+            other => other,
+        })?;
+        results.push(measure_result(e, &value));
+    }
+    let payload = MeasurePayload {
+        dataset: path_str(dataset),
+        format,
+        active_plot: expr_ctx.active_plot,
+        plots: plot_summaries(&expr_ctx.dataset),
+        touchstone_ports: expr_ctx.dataset.touchstone.as_ref().map(|t| t.num_ports),
+        results,
+    };
+    if ctx.text() {
+        for r in &payload.results {
+            match (r.value, r.len) {
+                (Some(v), _) => println!("{} = {v:.9e}", r.expr),
+                (None, Some(n)) => println!(
+                    "{} = vector[{n}] min={:.6e} max={:.6e}",
+                    r.expr,
+                    r.y_min.unwrap_or(f64::NAN),
+                    r.y_max.unwrap_or(f64::NAN)
+                ),
+                _ => println!("{} = ?", r.expr),
+            }
+        }
+    }
+    ctx.emit(
+        "measure",
+        true,
+        "ok",
+        ctx.cpu("measurement evaluation runs on CPU"),
+        payload,
     );
     Ok(ExitCode::SUCCESS)
 }
