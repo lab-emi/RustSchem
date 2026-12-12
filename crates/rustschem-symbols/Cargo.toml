@@ -11,6 +11,13 @@ description = "Clean-room Apache-2.0 Razavi-style analog, RF, EM-backed, and 3-P
 
 [dependencies]
 rustschem-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+rustschem-formats.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

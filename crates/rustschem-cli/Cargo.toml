@@ -15,8 +15,10 @@ path = "src/main.rs"
 
 [dependencies]
 rustschem-core.workspace = true
+rustschem-symbols.workspace = true
 rustschem-formats.workspace = true
 rustschem-sim.workspace = true
+rustschem-render.workspace = true
 rusteda-compute.workspace = true
 clap.workspace = true
 rayon.workspace = true

@@ -11,6 +11,20 @@ description = "GUI-independent Paper & Ink multi-backend renderer (wgpu SDF GPU,
 
 [dependencies]
 rustschem-core.workspace = true
+rustschem-symbols.workspace = true
+bytemuck.workspace = true
+pdf-writer.workspace = true
+png.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+rustschem-formats.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -23,10 +23,16 @@ repository = "https://github.com/lab-emi/RustSchem"
 
 [workspace.dependencies]
 rustschem-core = { path = "crates/rustschem-core" }
+rustschem-symbols = { path = "crates/rustschem-symbols" }
 rustschem-formats = { path = "crates/rustschem-formats" }
 rustschem-sim = { path = "crates/rustschem-sim" }
+rustschem-render = { path = "crates/rustschem-render" }
 rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "ed184675a2e07c61957e2b392c5c937ff0581de7", features = ["metal"] }
+bytemuck = { version = "=1.25.2", features = ["derive"] }
 clap = { version = "=4.6.7", features = ["derive", "env"] }
+pdf-writer = "=0.15.0"
+png = "=0.18.1"
+pollster = "=1.0.3"
 rayon = "=1.12.0"
 regex = "=1.13.2"
 rustc-hash = "=2.1.2"
@@ -36,6 +42,7 @@ sha2 = "=0.10.9"
 tempfile = "=3.27.0"
 thiserror = "=2.0.18"
 toml = "=0.8.23"
+wgpu = "=30.0.2"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
