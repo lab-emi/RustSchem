@@ -34,8 +34,15 @@ RustSchem does not contain a SPICE or EM solver. It drives them through one `Sim
   `run_monte_carlo`. They run in parallel on Rayon, are capped at 100,000 points, and use a
   seeded SplitMix64 + Box–Muller generator for Monte Carlo.
 - **Discovery.** RustSpice is found through `$RUSTSCHEM_RUSTSPICE`, then
-  `.work/target/RustSpice/release/rustspice` (searched in the working directory and up to 4
-  ancestors), then `$PATH`.
+  `.work/target/RustSpice/release/rustspice` in the working directory or its ancestors, then in
+  the ancestors of the `rustschem` executable itself (so `rustschem sim` works from any directory,
+  e.g. `/tmp`), then `$PATH`. `simulators probe` reports which rule matched (`via=exe:...`). The
+  other companion tools (`rustems`, `rustsim`, `rustlvs`) use the same order.
+- **Simulator roles.** `simulators list` / `probe` give each backend a `role`: `analog-sim`
+  (`rustspice`, `ngspice`, `xyce`, `spectre`), `em-only` (`rustems`, `openems`, `palace`) or
+  `digital-verilog` (`rustsim`), plus `sim_backend`. Only analog backends run `rustschem sim`;
+  `--backend rustems` or `--backend rustsim` fails with a message that points at
+  `em-extract` / `sim --with-em`, or at `netlist --dialect verilog` respectively.
 
 Agreement with `ngspice-47` on the same host is measured in
 [Benchmarks](benchmarks.md#81-vs-ngspice-47-cpu-0-gpu): 0 relative error at `.op`,
@@ -169,11 +176,24 @@ a relative error of **≤ 1 × 10⁻⁵**.
 
 - **Root discovery.** RustSchem tries the PDK variable, then `$PDK_ROOT`, then `./pdks`, then
   `$HOME/pdks`. It then looks for the model directory, `<root>/.../libs.tech/ngspice`.
-- **Model cards.** `--include-pdk-libs` (on `netlist`, `sim` and `adjoint`) emits the model cards
-  for the selected corner.
-- **OSDI.** Compact models are found in `$RUSTEDA_OSDI_DIR`, or in the nearest ancestor
-  `.work/osdi`. The files looked for are `psp103.osdi`, `psp103_nqs.osdi`, `vbic_1p3.osdi` and
-  `bsim4.osdi`. `--osdi <file>` adds more.
+- **Model cards.** `sim` and `adjoint` emit the model cards for the selected corner whenever the
+  sheet (or `--pdk`) names a PDK; `--no-pdk-libs` turns that off, and `--include-pdk-libs` is
+  still accepted. `netlist` emits them only with `--include-pdk-libs`.
+- **OSDI.** Compact models are found in `$RUSTEDA_OSDI_DIR`, then in the nearest `.work/osdi`
+  above the working directory or the `rustschem` executable, then in
+  `<pdk>/libs.tech/ngspice/osdi` of any installed copy of the PDK. The files looked for are
+  `psp103.osdi`, `psp103_nqs.osdi` (IHP MOS), `vbic_1p3.osdi`, `vbic_1p3_5t.osdi` (IHP
+  `npn13G2` uses the 5-terminal self-heating VBIC), `bsim4.osdi` and `r3_cmc.osdi` (IHP
+  `rhigh` / `rppd`). `--osdi <file>` adds more.
+- **IHP device notes.**
+  - `npn13G2`, `rhigh`, `rppd` and `rfcmim` carry an optional substrate pin `BN`. SPICE and
+    Spectre decks pass it (an unconnected `BN` ties to `0`); CDL keeps the 3-terminal LVS form.
+  - `npn13G2` scales with `Nx` (emitter count). A subcircuit `m=` is only a parameter in
+    RustSpice, so it is not a reliable multiplier there.
+  - `cmim` has no `m` parameter. RustSpice cannot yet parse the unbraced `l=l/sf` expressions
+    inside the IHP `cap_cmim` subcircuit, so `fixtures/canonical/lna_28ghz_em.rschem` uses ideal
+    MIM-variant capacitors sized from the cmim area and perimeter densities.
+  - GF180 MOS devices are native binned `.model` cards, so they netlist with the `M` prefix.
 - **No vendoring.** No PDK file is vendored, and no absolute path is compiled in.
 
 ## `rustschem-expr`: the measurement language
@@ -183,11 +203,11 @@ a relative error of **≤ 1 × 10⁻⁵**.
 complex scalar, or a real or complex vector; scalars broadcast, and vectors that are combined
 must share an identical x axis.
 
-### The 50 built-in functions
+### The 51 built-in functions
 
 | Category | Functions |
 | --- | --- |
-| Complex and basic (10) | `re`, `im`, `mag`, `abs`, `phase`, `phase_deg`, `unwrap`, `db20`, `db10`, `conj` |
+| Complex and basic (11) | `re`, `im`, `mag`, `abs`, `phase`, `phase_deg`, `unwrap`, `db` (alias of `db20`), `db20`, `db10`, `conj` |
 | Math (9) | `sqrt`, `ln`, `log10`, `exp`, `sin`, `cos`, `tan`, `atan2`, `pow` |
 | Calculus and statistics (8) | `deriv`, `integ`, `rms`, `avg`, `mean`, `min`, `max`, `at_x` |
 | Timing (4) | `cross`, `rise_time`, `fall_time`, `delay` |
@@ -211,8 +231,13 @@ must share an identical x axis.
   - At most 4 arguments per call.
   - Every result must be finite.
 
-`phase4_dataset_expr.rs` checks all 50 functions against an independent Python reference: each
+`phase4_dataset_expr.rs` checks all 51 functions against an independent Python reference: each
 oracle case must agree to a relative error of **≤ 1 × 10⁻⁹**.
+
+`bw3db` is the exact half-power bandwidth: the first fall of 10·log<sub>10</sub>2 ≈ 3.0103 dB
+below the first sweep sample. Like `ugbw`, it interpolates the crossing frequency geometrically
+between positive samples, which is exactly what `plot --kind bode` reports, so the two commands
+print the same number for the same dataset.
 
 ## Custom simulators: `rustschem.simulator.v1` TOML plugins
 

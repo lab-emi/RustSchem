@@ -100,8 +100,10 @@ All coordinates are local, in `R0` orientation, in `G` units (`1G = 10,000 mgu`)
 | NMOS (4T) | `ihp:sg13_lv_nmos`, `analog_basic:nmos_4t` | `G(-2,0)` `D(1,2)` `S(1,-2)` `B(2,0)` | `[-2,2]×[-2,2]` |
 | PMOS (4T) | `ihp:sg13_lv_pmos`, `analog_basic:pmos_4t` | `G(-2,0)` **`S(1,2)`** **`D(1,-2)`** `B(2,0)` | `[-2,2]×[-2,2]` |
 | NMOS / PMOS (3T) | `analog_basic:nmos_3t`, `analog_basic:pmos_3t` | Same as 4T, without `B` | `[-2,2]×[-2,2]` |
-| NPN | `ihp:npn13G2` | `B(-2,0)` `C(1,2)` `E(1,-2)` | `[-2,2]×[-2,2]` |
-| Two-terminal (R, C, L, sources, MIM, `rhigh`) | `analog_basic:{res,cap,ind,vdc,vsin,idc}`, `ihp:{rhigh,cmim}` | `P(0,2)` `N(0,-2)` | `[-1,1]×[-2,2]` |
+| NPN | `analog_basic:npn` | `B(-2,0)` `C(1,2)` `E(1,-2)` | `[-2,2]×[-2,2]` |
+| IHP HBT (substrate pin) | `ihp:npn13G2` | `B(-2,0)` `C(1,2)` `E(1,-2)` plus optional bulk `BN(-1,-2)` | `[-2,2]×[-2,2]` |
+| Two-terminal (R, C, L, sources, MIM) | `analog_basic:{res,cap,ind,vdc,vsin,idc}`, `ihp:cmim` | `P(0,2)` `N(0,-2)` | `[-1,1]×[-2,2]` |
+| IHP substrate passives | `ihp:{rhigh,rppd,rfcmim}` | `P(0,2)` `N(0,-2)` plus optional bulk `BN(-1,0)` | `[-1,1]×[-2,2]` |
 | EM-backed 2-port | `rf_ems:em_spiral_ind` | `P1(0,2)` `P2(0,-2)` | `[-1,1]×[-2,2]` |
 | RF port | `rf_ems:rf_port` | `P(0,2)` (signal) `N(0,-2)` (reference) | `[-1,1]×[-2,2]` |
 | Op-amp / OTA (3-pin, ideal supply) | `analog_basic:opamp` | `INP(-3,1)` `INN(-3,-1)` `OUT(3,0)` | `[-3,3]×[-2,2]` |
@@ -123,13 +125,14 @@ All coordinates are local, in `R0` orientation, in `G` units (`1G = 10,000 mgu`)
 - **Inductor**: four equal-radius tangent semicircles. Transformers add filled dot markers on the same-polarity ends and a dashed double-line core.
 - **Sources**: a circle *(rec.)* 0.8G in radius. DC shows `+`/`−`, sine shows `~`, and the current source shows an arrow from `P` to `N`, following SPICE's positive-current direction.
 - **Op-amp**: a triangle from `x = -2G` to the apex at `x = +2G`, with 1G pin stubs. `INP` (+) is on top in `R0`.
+- **Substrate pins (`BN`)**: the IHP model subcircuits take a substrate node, so SPICE/Spectre netlists pass `BN` while CDL keeps the 3-terminal LVS form. An unconnected `BN` ties to node `0` in SPICE. The fixtures tie it to `vss` with a ground label on the pin.
 - **Supply and ground**: these are labels, not instances. A `supply` label draws a short horizontal bar *(rec.)* 1.2G wide, 0.6G above the anchor, with `V_DD` centered above it. A `ground` label draws three tapering bars or a small triangle. Neither should dominate the drawing.
 
 ### EM-backed RF devices
 
 Next to the base glyph, an EM-backed device gets:
 
-- an `EM` corner badge in `AccentEmIndigo`,
+- an `EM` badge in `AccentEmIndigo`, placed beside a vertical body on the side away from the refdes (below a horizontal one) and never over the port indices,
 - port indices `P1…PN`,
 - a live status dot: `AccentTeal` when the cache is extracted, `StatusWarn` when the geometry changed and the device needs re-extraction.
 

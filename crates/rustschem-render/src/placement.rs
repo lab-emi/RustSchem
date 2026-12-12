@@ -120,7 +120,7 @@ fn ink(a: [f64; 2], b: [f64; 2], r: f64) -> RectI64 {
     }
 }
 
-fn text_bounds(text: &TextPrim) -> RectI64 {
+pub(crate) fn text_bounds(text: &TextPrim) -> RectI64 {
     let mut bounds = ink(text.anchor, text.anchor, 0.0);
     for_each_math_stroke(
         &text.run,

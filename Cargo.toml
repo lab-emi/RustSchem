@@ -22,6 +22,7 @@ authors = ["RustEDA contributors"]
 repository = "https://github.com/lab-emi/RustSchem"
 
 [workspace.dependencies]
+flate2 = "=1.1.11"
 rustschem-core = { path = "crates/rustschem-core" }
 rustschem-symbols = { path = "crates/rustschem-symbols" }
 rustschem-layout = { path = "crates/rustschem-layout" }

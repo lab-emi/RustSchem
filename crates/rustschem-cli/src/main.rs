@@ -6,7 +6,10 @@
 //! Exit codes: `0` success / clean / identical, `1` electrical check failed (ERC errors,
 //! structural differences found), `2` invalid input, resource limit, or revision conflict.
 
+#![deny(unsafe_code)]
 #![allow(clippy::print_stdout)]
+
+mod mixed;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -28,7 +31,8 @@ use rustschem_formats::{
 };
 use rustschem_layout::{
     AutoLayoutConfig, AutoLayoutReport, InstanceDiff, RouteStats, SchematicDiff,
-    auto_layout_schematic, diff_schematics, route_schematic_astar, run_sheet_erc,
+    auto_layout_schematic, diff_schematics, resolve_sheet_pins, route_schematic_astar,
+    run_sheet_erc,
 };
 use rustschem_render::{
     CrossingStyle, DeviceOpBadge, DisplayList, ErcOverlayMarker, GpuContext, GpuRenderer,
@@ -43,8 +47,7 @@ use rustschem_sim::rustems::EmCacheConfig;
 use rustschem_sim::rustspice::{DcAdjointEntry, OpDeviceMetrics};
 use rustschem_sim::{
     AdjointRequest, EmBlockArtifact, EmExtractOptions, ExprContext, ExprEvalLimits, ExprValue,
-    SimRequest, SimulationBus, SimulatorProbeReport, evaluate_expr, parse_csv_str, parse_raw_file,
-    parse_touchstone_file, probe_simulator,
+    SimDataset, SimRequest, SimulationBus, SimulatorProbeReport, evaluate_expr, probe_simulator,
 };
 use rustschem_symbols::SymbolLibrary;
 use serde::Serialize;
@@ -96,7 +99,7 @@ Getting Started:
   # Create a new canonical schematic sheet:
   rustschem new amp.rschem --pdk ihp-sg13g2 --format json
 
-  # Inspect structure, revision hash, evaluated parameters, and analyses:
+  # Inspect structure, revision hash, coordinate-invariant elec_rev, evaluated parameters:
   rustschem inspect fixtures/canonical/diff_amp.rschem --format json
 
   # Apply an atomic semantic edit batch (rustschem.edit.v1) guarded by optimistic concurrency:
@@ -146,7 +149,7 @@ Getting Started:
   rustschem spef-annotate ota.rschem --spef ota.spef --out-svg ota_rc.svg --out-rc ota_rc.inc --format json
 
   # Interactive Paper & Ink desktop workbench (winit + wgpu + egui_dock), RustLayout cross-probe:
-  rustschem view fixtures/canonical/diff_amp.rschem --theme paper_light --watch-focus focus.json
+  rustschem view fixtures/canonical/diff_amp.rschem --theme paper-light --watch-focus focus.json
 
   # Headless Retina GPU frame benchmark (scripted pan/zoom over generated hierarchical sheets):
   rustschem bench --devices 1000,25000 --frames 600 --width 3024 --height 1964 --format json";
@@ -331,6 +334,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    #[command(flatten)]
+    Mixed(mixed::Action),
     /// Create a new canonical `.rschem` schematic sheet.
     New {
         /// Output `.rschem` file path.
@@ -407,7 +412,7 @@ enum Commands {
         /// Optional visual diff of `sheet_b` (`.svg`, `.pdf`, or `.png`).
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Theme for the visual diff.
+        /// Theme for the visual diff (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted).
         #[arg(long, default_value = "paper-light")]
         theme: String,
         /// Visual diff width in pixels (PNG) or logical reference width (SVG/PDF).
@@ -424,7 +429,7 @@ enum Commands {
         /// Output file path (extension determines backend: `.svg`, `.pdf`, `.png`).
         #[arg(long)]
         out: PathBuf,
-        /// Theme name (`paper-light`, `publication-bw`, `signal-forge-dark`).
+        /// Theme name (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted).
         #[arg(long, default_value = "paper-light")]
         theme: String,
         /// Optional annotation overlay filter (`op`, `erc`, `adjoint`, `all`).
@@ -508,7 +513,7 @@ enum Commands {
         /// Process corner for netlist exports.
         #[arg(long, default_value = "tt")]
         corner: String,
-        /// Theme for figure exports (`paper-light`, `publication-bw`, `signal-forge-dark`).
+        /// Theme for figure exports (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted).
         #[arg(long, default_value = "paper-light")]
         theme: String,
     },
@@ -550,9 +555,12 @@ enum Commands {
     },
     /// DC node-voltage adjoint or chained EM + circuit S-parameter adjoint sensitivities.
     Adjoint(Box<AdjointArgs>),
-    /// Evaluate `rustschem-expr` measurement formulas on a `.raw`, Touchstone, or CSV dataset.
+    /// Evaluate `rustschem-expr` formulas on .raw, .sp.json, Touchstone or CSV data.
+    #[command(
+        after_help = "Signals    v(n), v(a,b), i(v), i(V_DD.P), i(V_DD.N)\nTraces     db20, db10, mag, phase, phase_deg, re, im, deriv, integ, at_x\nMeasures   min, max, pp, pk2pk, freq, period, rms, avg, cross, rise_time, fall_time, delay\nAC / FFT   bw3db, ugbw, pm, gm, gm_margin, fft, thd, thd_db, snr_db, sfdr_db, enob\nRF         s11, s12, s21, s22, s(r,c), rollett_k, nf_db, nf_min_db, mag_msg_db\nExample    --expr 'at_x(db20(s21),28G)'"
+    )]
     Measure {
-        /// Dataset file (`.raw`, `.sNp`, `.csv`).
+        /// Dataset file (`mixed_dataset.json`, `run.json`, `.raw`, `.sp.json`, `.sNp`, `.csv`).
         dataset: PathBuf,
         /// Formula to evaluate (repeatable).
         #[arg(long = "expr", required = true)]
@@ -561,9 +569,9 @@ enum Commands {
         #[arg(long)]
         plot: Option<String>,
     },
-    /// Publication scientific plot of a `.raw` / `.sNp` / `.csv` dataset to SVG / PDF / PNG.
+    /// Plot mixed, .raw, .sp.json, Touchstone or CSV data to SVG, PDF or PNG.
     Plot(Box<PlotArgs>),
-    /// Run RustLVS (layout SPICE vs. the sheet's CDL) and back-annotate mismatches (exit 1).
+    /// Run RustLVS (layout GDSII or SPICE vs. the sheet's CDL) and back-annotate mismatches (exit 1).
     Lvs(Box<LvsArgs>),
     /// Annotate RustRCX SPEF per-net parasitic C / R on the sheet; emit a post-layout RC snippet.
     SpefAnnotate(Box<SpefAnnotateArgs>),
@@ -571,10 +579,10 @@ enum Commands {
     View {
         /// Sheet to open (`.rschem`, or an xschem / Qucs-S `.sch` / SPICE deck to import).
         sheet: Option<PathBuf>,
-        /// UI theme (`paper_light`, `publication_bw`, `signal_forge_dark`, `light`, `dark`).
-        #[arg(long, default_value = "paper_light")]
+        /// UI theme (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted, as are `light` / `dark`).
+        #[arg(long, default_value = "paper-light")]
         theme: String,
-        /// RustLayout-compatible cross-probe focus JSON polled for changes (every 150 ms).
+        /// RustLayout-compatible cross-probe focus JSON polled for changes (every 25 ms).
         #[arg(long, value_name = "FOCUS.json")]
         watch_focus: Option<PathBuf>,
         /// Keyboard shortcut preset (`modern` or `xschem` / `virtuoso`).
@@ -583,8 +591,8 @@ enum Commands {
     },
     /// Headless GPU frame benchmark over generated hierarchical analog sheets.
     Bench {
-        /// Leaf device counts to benchmark (comma-separated).
-        #[arg(long, value_delimiter = ',', default_values_t = [1_000_usize, 25_000])]
+        /// Leaf device counts to benchmark, comma-separated with no spaces (e.g. `100,500`).
+        #[arg(long, value_delimiter = ',', default_value = "1000,25000")]
         devices: Vec<usize>,
         /// Scripted pan / zoom frames per device count (each synchronized with the GPU).
         #[arg(long, default_value_t = 600)]
@@ -595,8 +603,8 @@ enum Commands {
         /// Render target height in physical pixels.
         #[arg(long, default_value_t = 1964)]
         height: u32,
-        /// Render theme (`paper_light`, `publication_bw`, `signal_forge_dark`).
-        #[arg(long, default_value = "paper_light")]
+        /// Render theme (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted).
+        #[arg(long, default_value = "paper-light")]
         theme: String,
         /// Also write the `rusteda.v1` JSON report to this file.
         #[arg(long)]
@@ -608,9 +616,12 @@ enum Commands {
 struct SimArgs {
     /// Path to the `.rschem` sheet.
     sheet: PathBuf,
-    /// Simulator backend (`rustspice`, `ngspice`, `xyce`, or a TOML plugin name).
-    #[arg(long, default_value = "rustspice")]
+    /// Auto-select RustSpice or rusteda-ams, or request a named backend.
+    #[arg(long, default_value = "auto")]
     backend: String,
+    /// Mixed-signal view selection.
+    #[arg(long,default_value="functional",value_parser=["functional","transistor","timed","extracted"])]
+    config: String,
     /// Extract EM-backed instances with RustEMS (cached) and co-simulate them.
     #[arg(long, default_value_t = false)]
     with_em: bool,
@@ -623,9 +634,13 @@ struct SimArgs {
     /// Override the sheet PDK.
     #[arg(long)]
     pdk: Option<String>,
-    /// Emit the PDK model `.lib` / `.include` cards.
-    #[arg(long, default_value_t = false)]
+    /// Emit the PDK model `.lib` / `.include` cards (the default whenever the sheet declares a
+    /// `pdk`; kept for backward compatibility).
+    #[arg(long, default_value_t = false, conflicts_with = "no_pdk_libs")]
     include_pdk_libs: bool,
+    /// Do not emit the PDK model cards even though the sheet declares a `pdk`.
+    #[arg(long, default_value_t = false)]
+    no_pdk_libs: bool,
     /// Restrict analyses (`op,dc,ac,tran,noise,sp` or analysis ids).
     #[arg(long, value_delimiter = ',')]
     analysis: Vec<String>,
@@ -647,7 +662,7 @@ struct SimArgs {
     /// Project directory searched for `.rustschem/simulators/*.toml` plugins (default: CWD).
     #[arg(long)]
     project_dir: Option<PathBuf>,
-    /// Also write the payload JSON summary to this file.
+    /// AMS run directory, or a payload JSON summary for SPICE-only runs.
     #[arg(long)]
     out: Option<PathBuf>,
     /// Per-subprocess timeout in seconds.
@@ -660,19 +675,30 @@ struct SimArgs {
 
 #[derive(clap::Args, Debug)]
 struct PlotArgs {
-    /// Dataset file (`.raw`, `.sNp`, `.csv`).
+    /// Dataset file (`mixed_dataset.json`, `run.json`, `.raw`, `.sp.json`, `.sNp`, `.csv`).
     dataset: PathBuf,
-    /// Plot mode (`waveform`, `bode`, `smith`, `fft`, `eye`, `sweep`, `histogram`).
+    /// Plot mode (`mixed`, `waveform`, `bode`, `smith`, `fft`, `eye`, `sweep`, `histogram`).
     #[arg(long, default_value = "waveform")]
     kind: String,
     /// `rustschem-expr` trace formula (repeatable; default: node voltages, or S11 / S22).
-    #[arg(long = "expr")]
+    #[arg(long = "expr", visible_alias = "trace")]
     exprs: Vec<String>,
+    /// Single-bit logic signal (repeatable).
+    #[arg(long)]
+    digital: Vec<String>,
+    /// Packed bus name (repeatable).
+    #[arg(long)]
+    bus: Vec<String>,
+    #[arg(long,default_value="hex",value_parser=["hex","binary","signed","unsigned"])]
+    bus_format: String,
+    /// Draw individual lanes below each packed bus.
+    #[arg(long)]
+    expanded: bool,
     /// Active plot block by index or (case-insensitive) name substring.
     #[arg(long)]
     plot: Option<String>,
-    /// Figure theme (`paper_light`, `publication_bw`, `signal_forge_dark`).
-    #[arg(long, default_value = "paper_light")]
+    /// Figure theme (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted).
+    #[arg(long, default_value = "paper-light")]
     theme: String,
     /// Figure title (default `<Kind>: <plot name>`).
     #[arg(long)]
@@ -713,9 +739,12 @@ struct PlotArgs {
 struct LvsArgs {
     /// Path to the `.rschem` sheet (netlisted to CDL for the schematic side).
     sheet: PathBuf,
-    /// Extracted layout SPICE netlist.
+    /// GDSII (.gds, .gds.gz) or extracted SPICE/CDL layout.
     #[arg(long)]
     layout: PathBuf,
+    /// Cell CDL library for hierarchical LVS (repeatable).
+    #[arg(long)]
+    cell_cdl: Vec<PathBuf>,
     /// PDK (`ihp-sg13g2`, `sky130A`, `gf180mcuD`; default: the sheet's PDK).
     #[arg(long)]
     pdk: Option<String>,
@@ -731,8 +760,8 @@ struct LvsArgs {
     /// Render the annotated sheet (`.svg`, `.pdf`, or `.png`).
     #[arg(long)]
     out_svg: Option<PathBuf>,
-    /// Render theme for `--out-svg`.
-    #[arg(long, default_value = "paper_light")]
+    /// Render theme for `--out-svg` (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted).
+    #[arg(long, default_value = "paper-light")]
     theme: String,
 }
 
@@ -752,8 +781,8 @@ struct SpefAnnotateArgs {
     /// Write a SPICE snippet with lumped `C_par_<net>` caps (and series `R_par` notes).
     #[arg(long)]
     out_rc: Option<PathBuf>,
-    /// Render theme for `--out-svg`.
-    #[arg(long, default_value = "paper_light")]
+    /// Render theme for `--out-svg` (`paper-light`, `publication-bw`, `signal-forge-dark`; `_` spellings are also accepted).
+    #[arg(long, default_value = "paper-light")]
     theme: String,
 }
 
@@ -776,10 +805,15 @@ struct AdjointArgs {
     /// Override the sheet PDK.
     #[arg(long)]
     pdk: Option<String>,
-    /// Emit the PDK model `.lib` / `.include` cards.
-    #[arg(long, default_value_t = false)]
+    /// Emit the PDK model `.lib` / `.include` cards (the default whenever the sheet declares a
+    /// `pdk`; kept for backward compatibility).
+    #[arg(long, default_value_t = false, conflicts_with = "no_pdk_libs")]
     include_pdk_libs: bool,
-    /// Netlist parameter override `KEY=VALUE` (repeatable).
+    /// Do not emit the PDK model cards even though the sheet declares a `pdk`.
+    #[arg(long, default_value_t = false)]
+    no_pdk_libs: bool,
+    /// Pre-sensitivity netlist parameter override `KEY=VALUE` applied before differentiating
+    /// (e.g. `VDD=1.3`, `R1.r=2k`; repeatable). It does not select the differentiated variable.
     #[arg(long = "param", value_name = "KEY=VALUE")]
     params: Vec<String>,
     /// Extra OpenVAF `.osdi` compact model (repeatable).
@@ -806,6 +840,7 @@ impl Commands {
     /// Stable `rusteda.v1` command name and the CPU-fallback reason used in error envelopes.
     fn meta(&self) -> (&'static str, &'static str) {
         match self {
+            Self::Mixed(action) => (action.name(), METADATA_ON_CPU),
             Self::New { .. } => ("new", METADATA_ON_CPU),
             Self::Inspect { .. } => ("inspect", METADATA_ON_CPU),
             Self::Edit { .. } => ("edit", "schematic editing runs on CPU"),
@@ -819,6 +854,9 @@ impl Commands {
             Self::Symbols {
                 action: SymbolsAction::List { .. },
             } => ("symbols.list", METADATA_ON_CPU),
+            Self::Symbols {
+                action: SymbolsAction::Show { .. },
+            } => ("symbols.show", METADATA_ON_CPU),
             Self::Simulators {
                 action: SimulatorsAction::List,
             } => ("simulators.list", METADATA_ON_CPU),
@@ -846,6 +884,11 @@ enum SymbolsAction {
         #[arg(long)]
         category: Option<String>,
     },
+    /// Show one symbol's pins (MGU offsets from the origin), parameters, and netlist templates.
+    Show {
+        /// Symbol ID, e.g. `ihp:npn13G2` (see `rustschem symbols list`).
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -869,6 +912,9 @@ struct InspectPayload {
     name: String,
     pdk: Option<String>,
     rev: String,
+    /// Coordinate-invariant electrical revision: moving symbols, re-routing wires without
+    /// changing connectivity, or editing notes never changes it.
+    elec_rev: String,
     grid_mgu: i64,
     instance_count: usize,
     wire_count: usize,
@@ -912,6 +958,21 @@ struct SymbolListItem {
 }
 
 #[derive(Debug, Serialize)]
+struct SymbolShowPayload {
+    id: String,
+    category: String,
+    display_name: String,
+    refdes_prefix: String,
+    pdk: Option<String>,
+    default_variant: String,
+    variants: Vec<String>,
+    /// Pin positions are MGU offsets from the instance origin (untransformed).
+    pins: Vec<rustschem_core::SymbolPinDef>,
+    params: Vec<rustschem_core::ParamSchema>,
+    netlist_templates: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize)]
 struct SimulatorListItem {
     name: String,
     display_name: String,
@@ -921,6 +982,10 @@ struct SimulatorListItem {
     source: ManifestSource,
     /// Whether the manifest passes the static `argv`-only sandbox policy.
     sandbox_ok: bool,
+    /// `analog-sim`, `digital-verilog`, `em-only` or `mixed-signal`.
+    role: &'static str,
+    /// Whether `rustschem sim --backend <name>` can run analog analyses on this backend.
+    sim_backend: bool,
 }
 
 /// Serializable mirror of [`RouteStats`] for `rusteda.v1` receipts.
@@ -1016,6 +1081,7 @@ type CmdResult = Result<ExitCode, CmdError>;
 #[derive(Debug)]
 struct Ctx {
     format: OutputFormat,
+    verbose: bool,
     quiet: bool,
     timing: bool,
     t0: Instant,
@@ -1258,6 +1324,7 @@ fn main() -> ExitCode {
     }
     let ctx = Ctx {
         format: cli.format,
+        verbose: cli.verbose,
         quiet: cli.quiet,
         timing: cli.timing,
         t0,
@@ -1275,6 +1342,7 @@ fn main() -> ExitCode {
 
     let (command, cpu_reason) = cli.command.meta();
     let result = match cli.command {
+        Commands::Mixed(action) => mixed::run(&ctx, action),
         Commands::New {
             path,
             name,
@@ -1383,6 +1451,9 @@ fn main() -> ExitCode {
         Commands::Symbols {
             action: SymbolsAction::List { category },
         } => run_symbols_list(&ctx, category.as_deref()),
+        Commands::Symbols {
+            action: SymbolsAction::Show { id },
+        } => run_symbols_show(&ctx, &id),
         Commands::Simulators {
             action: SimulatorsAction::List,
         } => run_simulators_list(&ctx),
@@ -1487,8 +1558,17 @@ fn run_new(
 }
 
 fn run_inspect(ctx: &Ctx, sheet: &Path, hierarchy: bool, em: bool) -> CmdResult {
+    if let Some(doc) = mixed::read_v2(ctx, sheet)? {
+        return mixed::inspect(ctx, &doc);
+    }
     let db = read_rschem_file(sheet, &ctx.limits)?;
     let rev = db.revision_sha256()?;
+    let symbols = SymbolLibrary::builtin();
+    let elec_rev = db.electrical_revision_sha256_with(&|sheet: &SchematicDb| {
+        resolve_sheet_pins(sheet, &symbols)
+            .ok()
+            .map(|(pins, _)| pins)
+    });
     let evaluated_params = resolve_all_params(&db.params, &ctx.limits)?;
     let mut em_insts: Vec<String> = db
         .instances
@@ -1502,6 +1582,7 @@ fn run_inspect(ctx: &Ctx, sheet: &Path, hierarchy: bool, em: bool) -> CmdResult 
         name: db.name.clone(),
         pdk: db.pdk.clone(),
         rev,
+        elec_rev,
         grid_mgu: db.grid_mgu,
         instance_count: db.instances.len(),
         wire_count: db.wires.len(),
@@ -1517,9 +1598,10 @@ fn run_inspect(ctx: &Ctx, sheet: &Path, hierarchy: bool, em: bool) -> CmdResult 
     };
     if ctx.text() {
         println!(
-            "sheet={} rev={} instances={} wires={} ports={} analyses={} em_blocks={}",
+            "sheet={} rev={} elec_rev={} instances={} wires={} ports={} analyses={} em_blocks={}",
             payload.name,
             payload.rev,
+            payload.elec_rev,
             payload.instance_count,
             payload.wire_count,
             payload.port_count,
@@ -1539,6 +1621,9 @@ fn run_edit(
     auto_route: bool,
     dry_run: bool,
 ) -> CmdResult {
+    if let Some(doc) = mixed::read_v2(ctx, sheet)? {
+        return mixed::edit(ctx, sheet, doc, ops, base_rev, auto_route, dry_run);
+    }
     let mut db = read_rschem_file(sheet, &ctx.limits)?;
     let mut batch = read_edit_batch(ops, &ctx.limits)?;
     if let Some(cli_rev) = base_rev {
@@ -1667,6 +1752,9 @@ fn run_auto_layout(
 }
 
 fn run_erc(ctx: &Ctx, sheet: &Path, strict: bool) -> CmdResult {
+    if let Some(doc) = mixed::read_v2(ctx, sheet)? {
+        return mixed::erc(ctx, &doc, strict);
+    }
     let db = read_rschem_file(sheet, &ctx.limits)?;
     let report = run_sheet_erc(&db, &SymbolLibrary::builtin(), &ctx.limits, strict)?;
     let ok = report.ok;
@@ -1860,7 +1948,14 @@ struct RenderArgs {
 }
 
 fn run_render(ctx: &Ctx, args: &RenderArgs) -> CmdResult {
-    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    let (db, symbols) = if let Some(doc) = mixed::read_v2(ctx, &args.sheet)? {
+        rustschem_symbols::mixed::for_render(&doc, &ctx.limits)?
+    } else {
+        (
+            read_rschem_file(&args.sheet, &ctx.limits)?,
+            SymbolLibrary::builtin(),
+        )
+    };
     let palette = ThemePalette::builtin(&args.theme)?;
     let raw_overlays = match &args.results {
         Some(res_path) => {
@@ -1878,7 +1973,6 @@ fn run_render(ctx: &Ctx, args: &RenderArgs) -> CmdResult {
         overlays,
         ..RenderOptions::default()
     };
-    let symbols = SymbolLibrary::builtin();
     let dl = build_display_list(&db, &symbols, &palette, &opts)?;
     if args.strict_symbols && !dl.unknown_symbols.is_empty() {
         return Err(SchemError::NotFound {
@@ -2366,6 +2460,89 @@ fn run_symbols_list(ctx: &Ctx, category: Option<&str>) -> CmdResult {
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_symbols_show(ctx: &Ctx, id: &str) -> CmdResult {
+    let lib = SymbolLibrary::builtin();
+    let sym = lib
+        .get(id)
+        .or_else(|| {
+            // Accept case-insensitive IDs such as `ihp:NPN13G2`.
+            lib.list_ids()
+                .into_iter()
+                .find(|known| known.eq_ignore_ascii_case(id))
+                .and_then(|known| lib.get(known))
+        })
+        .ok_or_else(|| SchemError::NotFound {
+            kind: "symbol (see `rustschem symbols list`)",
+            name: id.to_owned(),
+        })?;
+    let payload = SymbolShowPayload {
+        id: sym.id.clone(),
+        category: sym.category.clone(),
+        display_name: sym.display_name.clone(),
+        refdes_prefix: sym.refdes_prefix.clone(),
+        pdk: sym.pdk.clone(),
+        default_variant: sym.default_variant.clone(),
+        variants: sym.variants.keys().cloned().collect(),
+        pins: sym.pins.clone(),
+        params: sym.params.clone(),
+        netlist_templates: sym.netlist_templates.clone(),
+    };
+    if ctx.text() {
+        println!("{}  {}", payload.id, payload.display_name);
+        println!(
+            "  category={} prefix={} pdk={} variants={} (default {})",
+            payload.category,
+            payload.refdes_prefix,
+            payload.pdk.as_deref().unwrap_or("-"),
+            payload.variants.join(","),
+            payload.default_variant
+        );
+        println!("  pins (MGU offset from origin, R0):");
+        for pin in &payload.pins {
+            println!(
+                "    {:<6} ({:>3}, {:>3})  {:?}{}",
+                pin.name,
+                pin.pos.x,
+                pin.pos.y,
+                pin.direction,
+                if pin.optional_bulk {
+                    "  optional bulk"
+                } else {
+                    ""
+                }
+            );
+        }
+        if payload.params.is_empty() {
+            println!("  params: none");
+        } else {
+            println!("  params:");
+            for p in &payload.params {
+                let unit = p.unit.as_deref().unwrap_or("");
+                let desc = p
+                    .description
+                    .as_deref()
+                    .map(|d| format!("  {d}"))
+                    .unwrap_or_default();
+                println!("    {:<10} = {}{unit}{desc}", p.key, p.default_value);
+            }
+        }
+        if !payload.netlist_templates.is_empty() {
+            println!("  netlist templates:");
+            for (dialect, template) in &payload.netlist_templates {
+                println!("    {dialect:<8} {template}");
+            }
+        }
+    }
+    ctx.emit(
+        "symbols.show",
+        true,
+        "ok",
+        ctx.cpu(METADATA_ON_CPU),
+        payload,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn current_dir() -> SchemResult<PathBuf> {
     std::env::current_dir().map_err(|e| SchemError::Io(format!("current directory: {e}")))
 }
@@ -2376,6 +2553,8 @@ fn run_simulators_list(ctx: &Ctx) -> CmdResult {
         .into_values()
         .map(|(m, source)| SimulatorListItem {
             sandbox_ok: source == ManifestSource::Builtin || validate_plugin_manifest(&m).is_ok(),
+            role: m.kind.role(),
+            sim_backend: m.kind.runs_analog_sim(),
             name: m.name,
             display_name: m.display_name,
             kind: m.kind,
@@ -2387,9 +2566,10 @@ fn run_simulators_list(ctx: &Ctx) -> CmdResult {
     if ctx.text() {
         for item in &items {
             println!(
-                "{:<12} [{:?}] dialect={} caps={} source={:?}",
+                "{:<12} role={:<16} sim={:<3} dialect={} caps={} source={:?}",
                 item.name,
-                item.kind,
+                item.role,
+                if item.sim_backend { "yes" } else { "no" },
                 item.netlist_dialect,
                 item.capabilities.join(","),
                 item.source
@@ -2410,6 +2590,10 @@ fn run_simulators_list(ctx: &Ctx) -> CmdResult {
 struct SimulatorProbeItem {
     #[serde(flatten)]
     report: SimulatorProbeReport,
+    /// `analog-sim`, `digital-verilog`, `em-only` or `mixed-signal`.
+    role: &'static str,
+    /// Whether `rustschem sim --backend <name>` can run analog analyses on this backend.
+    sim_backend: bool,
     source: ManifestSource,
     sandbox_ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2442,6 +2626,8 @@ fn run_simulators_probe(ctx: &Ctx) -> CmdResult {
                 probe_simulator(m)
             };
             SimulatorProbeItem {
+                role: m.kind.role(),
+                sim_backend: m.kind.runs_analog_sim(),
                 report,
                 source: *source,
                 sandbox_ok: rejected.is_none(),
@@ -2454,9 +2640,10 @@ fn run_simulators_probe(ctx: &Ctx) -> CmdResult {
             let r = &item.report;
             let status = if r.available { "OK" } else { "MISSING" };
             println!(
-                "{:<12} {:<7} via={:<22} version={}",
+                "{:<12} {:<7} role={:<16} via={:<22} version={}",
                 r.name,
                 status,
+                item.role,
                 r.resolved_via.as_deref().unwrap_or("-"),
                 r.version.as_deref().unwrap_or("-")
             );
@@ -2512,6 +2699,20 @@ fn sheet_context(sheet: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
     (dir, root)
 }
 
+/// `sim` / `adjoint` emit the PDK model cards by default whenever the sheet (or `--pdk`)
+/// names a PDK: a sheet that declares `"pdk": "ihp-sg13g2"` cannot simulate without them.
+fn wants_pdk_libs(
+    db: &SchematicDb,
+    pdk_override: Option<&str>,
+    include: bool,
+    exclude: bool,
+) -> bool {
+    !exclude
+        && (include
+            || pdk_override.is_some()
+            || db.pdk.as_deref().is_some_and(|p| !p.trim().is_empty()))
+}
+
 fn default_run_dir(kind: &str, sheet_name: &str) -> PathBuf {
     PathBuf::from(".work")
         .join("rustschem")
@@ -2538,7 +2739,7 @@ struct PlotSummary {
     variables: Vec<String>,
 }
 
-fn plot_summaries(ds: &rustschem_sim::SimDataset) -> Vec<PlotSummary> {
+fn plot_summaries(ds: &SimDataset) -> Vec<PlotSummary> {
     ds.plots
         .iter()
         .enumerate()
@@ -2676,15 +2877,69 @@ fn write_payload_json<T: Serialize>(path: &Path, payload: &T) -> SchemResult<()>
 }
 
 fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
+    if args.backend == "rusteda-ams" || SimulationBus::requires_ams(&args.sheet, &ctx.limits)? {
+        let out = args
+            .out_dir
+            .clone()
+            .or_else(|| args.out.clone())
+            .unwrap_or_else(|| {
+                default_run_dir(
+                    "sim",
+                    args.sheet
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("mixed"),
+                )
+            });
+        let req = SimRequest {
+            backend: args.backend.clone(),
+            work_dir: out.clone(),
+            param_overrides: parse_kv(&args.params, "--param")?,
+            timeout_secs: args.timeout_secs,
+            threads: ctx.threads,
+            corner: ProcessCorner::parse(&args.corner)?,
+            pdk_override: args.pdk.as_deref().map(PdkKind::parse).transpose()?,
+            osdi_paths: args.osdi.clone(),
+            extra_includes: args.include.clone(),
+            ..Default::default()
+        };
+        let ds = SimulationBus::new().run_mixed(&args.sheet, &args.config, &req, &ctx.limits)?;
+        let payload = serde_json::json!({"backend":"rusteda-ams","sheet":ds.name,"config":args.config,"run":out.join("run.json"),
+            "mixed_dataset":out.join("mixed_dataset.json"),"raw_path":out.join("analog.raw"),"digest_sha256":ds.digest_sha256,
+            "analog_rows":ds.stats.analog_rows,"digital_signals":ds.digital_signals.keys().collect::<Vec<_>>(),"bridge_events":ds.bridge_events.len()});
+        if args.out_dir.is_some()
+            && let Some(path) = &args.out
+            && path != &out
+        {
+            write_payload_json(path, &payload)?;
+        }
+        if ctx.text() {
+            println!("Simulated {} on rusteda-ams in {}", ds.name, out.display())
+        }
+        ctx.emit("sim", true, "ok", ctx.cpu(SIM_DELEGATED), payload);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args.config != "functional" {
+        return Err(SchemError::InvalidOp("--config requires a mixed v2 sheet".into()).into());
+    }
     let db = read_rschem_file(&args.sheet, &ctx.limits)?;
     let symbols = SymbolLibrary::builtin();
     let (sheet_dir, workspace_root) = sheet_context(&args.sheet);
     let cwd = current_dir()?;
     let req = SimRequest {
-        backend: args.backend.clone(),
+        backend: if args.backend == "auto" {
+            "rustspice".into()
+        } else {
+            args.backend.clone()
+        },
         with_em: args.with_em,
         fit_passive_em: args.fit_passive_em,
-        include_pdk_libs: args.include_pdk_libs,
+        include_pdk_libs: wants_pdk_libs(
+            &db,
+            args.pdk.as_deref(),
+            args.include_pdk_libs,
+            args.no_pdk_libs,
+        ),
         corner: ProcessCorner::parse(&args.corner)?,
         pdk_override: args.pdk.as_deref().map(PdkKind::parse).transpose()?,
         device: device_str(ctx).to_owned(),
@@ -2706,6 +2961,13 @@ fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
         cancel: None,
     };
     let resp = SimulationBus::new().run_sim(&db, &symbols, &req)?;
+    // Keep the existing rusteda.v1 JSON spelling for the SAT badge.
+    let mut op_devices = resp.op_devices;
+    for metrics in op_devices.values_mut() {
+        if metrics.region.as_deref() == Some("sat") {
+            metrics.region = Some("saturation".into());
+        }
+    }
     let payload = SimPayload {
         sheet: db.name.clone(),
         backend: resp.backend.clone(),
@@ -2720,7 +2982,7 @@ fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
         em: (!resp.em_artifacts.is_empty()).then(|| em_summary(&resp.em_artifacts)),
         plots: plot_summaries(&resp.dataset),
         op_nodes: resp.op_nodes.clone(),
-        op_devices: resp.op_devices.clone(),
+        op_devices,
         sp: resp.sp.as_ref().map(sp_summary),
         plugin: resp.plugin.as_ref().map(|p| PluginSummary {
             simulator: p.simulator.clone(),
@@ -2748,6 +3010,9 @@ fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
             );
         }
         for (node, v) in &payload.op_nodes {
+            if !ctx.verbose && node.contains('.') {
+                continue;
+            }
             println!("  v({node}) = {v:.6e}");
         }
         if let Some(sp) = &payload.sp {
@@ -2807,6 +3072,12 @@ fn run_em_extract(ctx: &Ctx, args: &EmExtractArgs) -> CmdResult {
         write_payload_json(out, &payload)?;
     }
     if ctx.text() {
+        if payload.em.artifacts.is_empty() {
+            println!(
+                "0 EM blocks found in {} (no instance carries an `em_block`)",
+                payload.sheet
+            );
+        }
         for a in &payload.em.artifacts {
             println!(
                 "{:<10} {} key={} -> {}",
@@ -2849,7 +3120,12 @@ fn run_adjoint(ctx: &Ctx, args: &AdjointArgs) -> CmdResult {
         em_params_files,
         corner: ProcessCorner::parse(&args.corner)?,
         pdk_override: args.pdk.as_deref().map(PdkKind::parse).transpose()?,
-        include_pdk_libs: args.include_pdk_libs,
+        include_pdk_libs: wants_pdk_libs(
+            &db,
+            args.pdk.as_deref(),
+            args.include_pdk_libs,
+            args.no_pdk_libs,
+        ),
         device: device_str(ctx).to_owned(),
         threads: ctx.threads,
         work_dir: args
@@ -2988,7 +3264,7 @@ fn measure_result(expr: &str, value: &ExprValue) -> MeasureResult {
 }
 
 /// Resolve a plot block by index or (case-insensitive) name substring.
-fn select_plot_block(ds: &rustschem_sim::SimDataset, sel: &str) -> SchemResult<usize> {
+fn select_plot_block(ds: &SimDataset, sel: &str) -> SchemResult<usize> {
     let plots = &ds.plots;
     match sel.trim().parse::<usize>() {
         Ok(i) if i < plots.len() => Ok(i),
@@ -3010,29 +3286,8 @@ fn select_plot_block(ds: &rustschem_sim::SimDataset, sel: &str) -> SchemResult<u
 }
 
 fn run_measure(ctx: &Ctx, dataset: &Path, exprs: &[String], plot: Option<&str>) -> CmdResult {
-    let ext = dataset
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let is_touchstone = ext.starts_with('s') && ext.ends_with('p') && ext.len() >= 3;
-    let (mut expr_ctx, format) = if is_touchstone {
-        (
-            ExprContext::from_touchstone(parse_touchstone_file(dataset, &ctx.limits)?),
-            "touchstone",
-        )
-    } else if ext == "csv" {
-        let text = read_text_bounded(dataset, &ctx.limits)?;
-        (
-            ExprContext::from_dataset(parse_csv_str(&text, &ctx.limits)?),
-            "csv",
-        )
-    } else {
-        (
-            ExprContext::from_dataset(parse_raw_file(dataset, &ctx.limits)?),
-            "raw",
-        )
-    };
+    let format = dataset_format(dataset);
+    let mut expr_ctx = ExprContext::from_dataset(SimDataset::load_path(dataset, &ctx.limits)?);
     if let Some(sel) = plot {
         expr_ctx.active_plot = select_plot_block(&expr_ctx.dataset, sel)?;
     }
@@ -3109,6 +3364,41 @@ struct PlotCmdPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     eye_unit_interval_s: Option<f64>,
     summary: FigureSummary,
+    /// Non-fatal plot caveats (e.g. a Smith chart of non-reflection data).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+}
+
+/// Human-readable Bode metric: SI-scaled frequencies, fixed-point angles and gains,
+/// and `-` (not Rust's `None`) when the crossing does not exist in the sweep.
+fn fmt_metric(value: Option<f64>, unit: &str, si: bool) -> String {
+    let Some(v) = value else {
+        return "-".to_owned();
+    };
+    if !si {
+        return format!("{v:.2} {unit}");
+    }
+    let prefixes = [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
+    let (scale, prefix) = prefixes
+        .into_iter()
+        .find(|&(scale, _)| v.abs() >= scale)
+        .unwrap_or((1.0, ""));
+    format!("{:.4} {prefix}{unit}", v / scale)
+}
+
+/// Whether a Smith-chart expression plausibly denotes a reflection coefficient.
+fn reflection_like(expr: &str) -> bool {
+    let e: String = expr
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let bytes = e.as_bytes();
+    (bytes.len() == 3 && bytes[0] == b's' && bytes[1].is_ascii_digit() && bytes[2].is_ascii_digit())
+        || e.starts_with("s(")
+        || ["gamma", "refl", "gopt", "gamma_opt", "z_to_s", "y_to_s"]
+            .iter()
+            .any(|k| e.contains(k))
 }
 
 fn dataset_format(path: &Path) -> &'static str {
@@ -3119,6 +3409,13 @@ fn dataset_format(path: &Path) -> &'static str {
         .to_ascii_lowercase();
     if ext.len() >= 3 && ext.starts_with('s') && ext.ends_with('p') {
         "touchstone"
+    } else if matches!(
+        path.file_name().and_then(|n| n.to_str()),
+        Some("mixed_dataset.json" | "run.json")
+    ) {
+        "mixed"
+    } else if ext == "json" {
+        "sp.json"
     } else if ext == "csv" {
         "csv"
     } else {
@@ -3152,13 +3449,7 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
         }
         .into());
     }
-    let meta = fs::metadata(&args.dataset).map_err(|e| io_err(&args.dataset, &e))?;
-    ctx.limits.check_usize(
-        "file_bytes",
-        usize::try_from(meta.len()).unwrap_or(usize::MAX),
-        ctx.limits.max_file_bytes,
-    )?;
-    let ds = cross_probe::load_dataset_file(&args.dataset)?;
+    let ds = SimDataset::load_path(&args.dataset, &ctx.limits)?;
     let plot = args
         .plot
         .as_deref()
@@ -3183,9 +3474,27 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
     if !(2..=4_096).contains(&args.bins) {
         return Err(SchemError::InvalidOp("--bins must be within 2..=4096".into()).into());
     }
+    let mut expressions = args.exprs.clone();
+    if expressions.is_empty()
+        && matches!(kind, PlotKind::Smith | PlotKind::Bode)
+        && let Some(p) = ds.plots.get(plot.unwrap_or(0))
+        && p.plot_name == "S-Parameter Analysis"
+    {
+        let defaults = if kind == PlotKind::Smith {
+            ["s11", "s22"]
+        } else {
+            ["s21", "s11"]
+        };
+        expressions.extend(
+            defaults
+                .into_iter()
+                .filter(|n| p.variable(n).is_some())
+                .map(str::to_owned),
+        );
+    }
     let req = cross_probe::PlotRequest {
         kind,
-        expressions: args.exprs.clone(),
+        expressions,
         plot,
         width_px: args.width.clamp(64, 16_384),
         height_px: args.height.clamp(64, 16_384),
@@ -3205,7 +3514,35 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
         ))
         .into());
     }
-    let spec = build.spec;
+    let mut spec = build.spec;
+    if !args.digital.is_empty() || !args.bus.is_empty() {
+        let mut selected = vec![];
+        for (names, bus) in [(&args.digital, false), (&args.bus, true)] {
+            for name in names {
+                let d = spec
+                    .digital_series
+                    .iter()
+                    .find(|d| d.name == *name && (d.width > 1) == bus)
+                    .ok_or_else(|| {
+                        SchemError::InvalidOp(format!(
+                            "missing {} `{name}` in mixed plot",
+                            if bus { "bus" } else { "digital bit" }
+                        ))
+                    })?;
+                selected.push(d.clone());
+            }
+        }
+        spec.digital_series = selected;
+    }
+    for d in &mut spec.digital_series {
+        d.expanded = args.expanded;
+        d.format = match args.bus_format.as_str() {
+            "signed" => rustschem_render::BusFormat::Signed,
+            "unsigned" => rustschem_render::BusFormat::Unsigned,
+            "binary" => rustschem_render::BusFormat::Binary,
+            _ => rustschem_render::BusFormat::Hex,
+        };
+    }
     if spec.real_series.is_empty() && spec.complex_series.is_empty() {
         return Err(SchemError::InvalidOp(format!(
             "no plottable traces for `{}` in {} (pass --expr)",
@@ -3215,6 +3552,22 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
         .into());
     }
     let summary = write_plot_file(&args.out, &spec, &theme)?;
+    let mut warnings = Vec::new();
+    if kind == PlotKind::Smith && dataset_format(&args.dataset) != "touchstone" {
+        let odd: Vec<_> = build
+            .expressions
+            .iter()
+            .filter(|e| !reflection_like(e))
+            .cloned()
+            .collect();
+        if !odd.is_empty() {
+            warnings.push(format!(
+                "Smith chart expects reflection coefficients (S11, S22, gamma); `{}` from a {} dataset is drawn as a raw complex value on a 50-ohm chart",
+                odd.join("`, `"),
+                dataset_format(&args.dataset)
+            ));
+        }
+    }
     let traces = spec
         .real_series
         .iter()
@@ -3228,6 +3581,12 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
             name: s.name.clone(),
             points: s.values.len(),
             complex: true,
+            envelope_bins: 0,
+        }))
+        .chain(spec.digital_series.iter().map(|d| PlotTracePayload {
+            name: d.name.clone(),
+            points: d.transitions.len(),
+            complex: false,
             envelope_bins: 0,
         }))
         .collect();
@@ -3255,6 +3614,7 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
         traces,
         eye_unit_interval_s: spec.eye_unit_interval_s,
         summary,
+        warnings,
     };
     if ctx.text() {
         println!(
@@ -3267,9 +3627,16 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
         );
         if let Some(b) = &payload.summary.bode {
             println!(
-                "  DC gain {:.3} dB, BW {:?} Hz, UGBW {:?} Hz, PM {:?} deg, GM {:?} dB",
-                b.dc_gain_db, b.bw_3db_hz, b.ugbw_hz, b.phase_margin_deg, b.gain_margin_db
+                "  DC gain {:.3} dB, BW {}, UGBW {}, PM {}, GM {}",
+                b.dc_gain_db,
+                fmt_metric(b.bw_3db_hz, "Hz", true),
+                fmt_metric(b.ugbw_hz, "Hz", true),
+                fmt_metric(b.phase_margin_deg, "deg", false),
+                fmt_metric(b.gain_margin_db, "dB", false)
             );
+        }
+        for w in &payload.warnings {
+            eprintln!("warning: {w}");
         }
         for c in &payload.summary.cursors {
             println!(
@@ -3351,13 +3718,14 @@ fn run_lvs(ctx: &Ctx, args: &LvsArgs) -> CmdResult {
         Path::new(".work").join("rustschem").join("lvs").join(stem)
     });
     let symbols = SymbolLibrary::builtin();
-    let report = cross_probe::run_rustlvs_and_back_annotate(
+    let report = cross_probe::run_rustlvs_with_cells(
         &db,
         &symbols,
         &args.layout,
         pdk,
         args.top.as_deref(),
         &work_dir,
+        &args.cell_cdl,
     )?;
     if let Some(path) = &args.out_overlay {
         write_overlay_json(path, &report.overlay)?;

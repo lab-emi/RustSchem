@@ -2,7 +2,7 @@
   "schema": "rustschem.sheet.v1",
   "name": "lna_28ghz_em",
   "pdk": "ihp-sg13g2",
-  "description": "28 GHz IHP SG13G2 inductively degenerated cascode LNA (M1 common-source, M2 cascode) with RustEMS EM-backed 1-turn TopMetal2 spirals L_g/L_s/L_d (geometry reused from the RustEMS evolved 28 GHz LNA example: L_b->L_g, L_e->L_s, L_c->L_d; EM source paths are relative to the RustSchem workspace root inside the RustEDA superproject), MIM DC blocks, 50-ohm RF ports P1/P2. Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "description": "28 GHz IHP SG13G2 inductively degenerated cascode LNA (M1 common-source, M2 cascode) with RustEMS EM-backed 1-turn TopMetal2 spirals L_g/L_s/L_d (geometry reused from the RustEMS evolved 28 GHz LNA example: L_b->L_g, L_e->L_s, L_c->L_d; EM source paths are relative to the RustSchem workspace root inside the RustEDA superproject), MIM DC blocks C_in/C_out, 50-ohm RF ports P1/P2. C_in/C_out are ideal MIM-variant capacitors sized from the IHP cmim area/perimeter densities (489 fF ~ 18x18 um, 41.4 fF ~ 5.2x5.2 um) because RustSpice cannot yet parse the unbraced expressions inside the IHP cap_cmim subcircuit. The rhigh bias resistor R_B has its substrate (BN) tied to vss. A 0 V source V_SS ties the vss rail to simulator reference node 0 (analog_basic:gnd). Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and untuned. RustSpice + RustEMS tt (sim --with-em): S21 = -7.1 dB, S11 = -5.8 dB, NF = 5.3 dB at 28 GHz (gain peaks near 37 GHz).",
   "grid_mgu": 10000,
   "params": {
     "Lm": "0.13u",
@@ -13,16 +13,28 @@
   },
   "instances": [
     {
+      "refdes": "#GND1",
+      "symbol": "analog_basic:gnd",
+      "origin": {
+        "x": -320000,
+        "y": -60000
+      },
+      "transform": "R0",
+      "pin_nets": {
+        "GND": "0"
+      }
+    },
+    {
       "refdes": "C_in",
-      "symbol": "ihp:cmim",
+      "symbol": "analog_basic:cap",
+      "variant": "mim",
       "origin": {
         "x": -180000,
         "y": 0
       },
       "transform": "R90",
       "params": {
-        "l": "18u",
-        "w": "18u"
+        "c": "489f"
       },
       "pin_nets": {
         "N": "ngi",
@@ -31,15 +43,15 @@
     },
     {
       "refdes": "C_out",
-      "symbol": "ihp:cmim",
+      "symbol": "analog_basic:cap",
+      "variant": "mim",
       "origin": {
         "x": 40000,
         "y": 80000
       },
       "transform": "R90",
       "params": {
-        "l": "5.2u",
-        "w": "5.2u"
+        "c": "41.4f"
       },
       "pin_nets": {
         "N": "rfout",
@@ -228,6 +240,7 @@
         "w": "0.5u"
       },
       "pin_nets": {
+        "BN": "vss",
         "N": "vbias",
         "P": "g1"
       }
@@ -263,9 +276,37 @@
         "N": "vss",
         "P": "vdd"
       }
+    },
+    {
+      "refdes": "V_SS",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -320000,
+        "y": -30000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "0"
+      },
+      "pin_nets": {
+        "N": "0",
+        "P": "vss"
+      }
     }
   ],
   "wires": [
+    {
+      "p0": {
+        "x": -320000,
+        "y": -60000
+      },
+      "p1": {
+        "x": -320000,
+        "y": -50000
+      },
+      "net_hint": "0",
+      "bus_width": 1
+    },
     {
       "p0": {
         "x": -220000,
@@ -464,6 +505,15 @@
     {
       "name": "vss",
       "pos": {
+        "x": -320000,
+        "y": -10000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
         "x": -280000,
         "y": -50000
       },
@@ -483,6 +533,15 @@
       "name": "vss",
       "pos": {
         "x": -220000,
+        "y": -40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -100000,
         "y": -40000
       },
       "kind": "ground",
@@ -573,7 +632,7 @@
         "x": -280000,
         "y": -120000
       },
-      "text": "Illustrative sizing - MOS re-tuning of HBT-evolved spirals pending",
+      "text": "Untuned (RustSpice+RustEMS tt): S21 -7.1 dB, S11 -5.8 dB, NF 5.3 dB @ 28 GHz",
       "style": "note"
     },
     {

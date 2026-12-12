@@ -121,6 +121,9 @@ pub enum SchemError {
     #[error("RSCHEM_SIM_UNAVAILABLE: simulator `{0}` is not available")]
     SimUnavailable(String),
 
+    #[error("RSCHEM_EXTRACTED_LOCKED: {0}")]
+    ExtractedLocked(String),
+
     #[error("RSCHEM_SIM_FAILED: {0}")]
     SimFailed(String),
 
@@ -151,6 +154,7 @@ impl SchemError {
             Self::CyclicHierarchy(_) => "RSCHEM_CYCLIC_HIERARCHY",
             Self::UnsupportedXschemTcl(_) => "RSCHEM_UNSUPPORTED_XSCHEM_TCL",
             Self::SimUnavailable(_) => "RSCHEM_SIM_UNAVAILABLE",
+            Self::ExtractedLocked(_) => "RSCHEM_EXTRACTED_LOCKED",
             Self::SimFailed(_) => "RSCHEM_SIM_FAILED",
             Self::ErcFailed(_) => "RSCHEM_ERC_FAILED",
             Self::Io(_) => "RSCHEM_IO",

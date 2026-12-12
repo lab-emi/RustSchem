@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 RustEDA contributors
 
-//! Generational-arena schematic database (`SchematicDb`) with deterministic canonical export
-//! and SHA-256 revision hashing.
+//! Generational-arena schematic database (`SchematicDb`) with deterministic canonical export,
+//! SHA-256 revision hashing, and the coordinate-invariant electrical revision (`elec_rev`).
+//!
+//! Two hashes describe a sheet:
+//!
+//! * [`SchematicDb::revision_sha256`] covers the complete canonical `rustschem.sheet.v1` JSON
+//!   (geometry, notes, label offsets) and guards optimistic-concurrency edits (`base_rev`).
+//! * [`SchematicDb::electrical_revision_sha256`] covers only electrical truth (devices,
+//!   parameters, effective per-pin connectivity, ports, analyses, subsheets). Moving a symbol,
+//!   re-routing a wire without changing what it connects, or editing a text note leaves it
+//!   bit-identical, so downstream tools (`RustLayout`, `RustROAD`, `rusteda sync`) never raise
+//!   false "schematic updated" alarms.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,13 +20,28 @@ use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 
 use crate::arena::{AnnotationId, Arena, InstId, JunctionId, LabelId, PortId, SimConfigId, WireId};
+use crate::connectivity::{ExtractedNet, PinRef, ResolvedPin, extract_connectivity};
 use crate::error::{SchemError, SchemResult};
 use crate::geom::{GRID_STEP_MGU, PointI64};
 use crate::limits::ResourceLimits;
+use crate::param_expr::parse_si_number;
 use crate::schema::{
-    AnalysisRec, AnnotationRec, InstanceRec, JunctionRec, NetLabelRec, PortRec, SHEET_SCHEMA_V1,
-    SheetDoc, WireRec,
+    AnalysisRec, AnnotationRec, EmBlockSpec, InstanceRec, JunctionRec, NetLabelRec, PortRec,
+    SHEET_SCHEMA_V1, SheetDoc, WireRec,
 };
+
+/// Domain-separation tag of the electrical revision hash stream (`elec_rev`).
+pub const ELEC_REV_SCHEMA_V1: &str = "rustschem.elec.v1";
+
+/// Effective `refdes -> pin -> net` connectivity of one sheet.
+pub type PinNetMap = BTreeMap<String, BTreeMap<String, String>>;
+
+/// World-space pin resolver used by [`SchematicDb::electrical_revision_sha256_with`].
+///
+/// Called once per (sub)sheet with that sheet's database; returns the symbol-resolved world pins
+/// of its instances (`rustschem_layout::resolve_sheet_pins`), or `None` when symbol geometry is
+/// unavailable, in which case that sheet's connectivity falls back to semantic `pin_nets`.
+pub type PinResolver<'a> = dyn Fn(&SchematicDb) -> Option<Vec<ResolvedPin>> + 'a;
 
 /// In-memory arena-backed schematic sheet database.
 #[derive(Debug, Clone)]
@@ -363,6 +388,329 @@ impl SchematicDb {
         let json = self.to_canonical_json()?;
         let digest = Sha256::digest(json.as_bytes());
         Ok(format!("sha256:{digest:x}"))
+    }
+
+    /// Coordinate-invariant electrical revision (`elec_rev`, `"sha256:<64 hex>"`) using only the
+    /// symbol-independent data held by the sheet: connectivity comes from semantic `pin_nets`.
+    ///
+    /// Without symbol pin geometry, drawn wires cannot be attached to pins, so a sheet whose
+    /// connectivity exists only as drawn wires (no `pin_nets`) hashes those pins as unconnected.
+    /// Tools that hold a symbol library (the `rustschem` CLI and workbench) use
+    /// [`Self::electrical_revision_sha256_with`], where drawn wires are the source of truth.
+    #[must_use]
+    pub fn electrical_revision_sha256(&self) -> String {
+        self.electrical_revision_sha256_with(&|_| None)
+    }
+
+    /// Coordinate-invariant electrical revision (`elec_rev`) with symbol-aware connectivity.
+    ///
+    /// Hashes only electrical truth, in canonical sorted order: sheet `name`, `pdk`, and
+    /// parameters; instances by `refdes` (`symbol`, `variant`, `subsheet`, `em_block`,
+    /// `spice_ignore`, `lvs_ignore`, parameters, and effective per-pin nets from
+    /// [`Self::effective_pin_nets`]); ports by name (`direction`, `bus_width`); analyses by `id`
+    /// (`kind`, `enabled`, canonical config); and the `elec_rev` of every subsheet by name.
+    ///
+    /// Origins, transforms, label offsets, wire/label/junction/port coordinates, annotations,
+    /// `description`, `grid_mgu`, and `locked` flags never contribute. Parameter values that
+    /// parse as SI numbers hash by value (`10u` == `10e-6`). Unlike [`Self::revision_sha256`]
+    /// this never fails: non-finite EM values hash by their exact bit pattern.
+    #[must_use]
+    pub fn electrical_revision_sha256_with(&self, resolve_pins: &PinResolver<'_>) -> String {
+        let pins = resolve_pins(self);
+        let nets = self.effective_pin_nets(pins.as_deref());
+        let mut h = ElecHasher::default();
+        h.str(ELEC_REV_SCHEMA_V1);
+        h.str(&self.name);
+        h.opt(self.pdk.as_deref());
+
+        h.str("params");
+        h.params(&self.params);
+
+        let mut instances: Vec<&InstanceRec> = self.instances.iter().map(|(_, i)| i).collect();
+        instances.sort_by(|a, b| a.refdes.cmp(&b.refdes));
+        h.str("instances");
+        h.len(instances.len());
+        let no_nets = BTreeMap::new();
+        for inst in instances {
+            h.str(&inst.refdes);
+            h.str(&inst.symbol);
+            h.opt(inst.variant.as_deref());
+            h.opt(inst.subsheet.as_deref());
+            h.em_block(inst.em_block.as_ref());
+            h.flag(inst.spice_ignore);
+            h.flag(inst.lvs_ignore);
+            h.params(&inst.params);
+            let pin_nets = nets.get(&inst.refdes).unwrap_or(&no_nets);
+            h.len(pin_nets.len());
+            for (pin, net) in pin_nets {
+                h.str(pin);
+                h.str(net);
+            }
+        }
+
+        let mut ports: Vec<(&str, String, u16)> = self
+            .ports
+            .iter()
+            .map(|(_, p)| (p.name.as_str(), enum_tag(&p.direction), p.bus_width))
+            .collect();
+        ports.sort();
+        h.str("ports");
+        h.len(ports.len());
+        for (name, direction, width) in ports {
+            h.str(name);
+            h.str(&direction);
+            h.u64(u64::from(width));
+        }
+
+        let mut analyses: Vec<&AnalysisRec> = self.analyses.iter().map(|(_, a)| a).collect();
+        analyses.sort_by(|a, b| a.id.cmp(&b.id));
+        h.str("analyses");
+        h.len(analyses.len());
+        for a in analyses {
+            h.str(&a.id);
+            h.str(&enum_tag(&a.kind));
+            h.flag(a.enabled);
+            h.len(a.config.len());
+            let mut keys: Vec<&String> = a.config.keys().collect();
+            keys.sort();
+            for key in keys {
+                h.str(key);
+                let mut text = String::new();
+                canonical_json_value(&a.config[key], &mut text);
+                h.str(&text);
+            }
+        }
+
+        h.str("subsheets");
+        h.len(self.subsheets.len());
+        for (name, sub) in &self.subsheets {
+            h.str(name);
+            h.str(&sub.electrical_revision_sha256_with(resolve_pins));
+        }
+        h.finish()
+    }
+
+    /// Effective coordinate-invariant `refdes -> pin -> net` map of this sheet (no recursion).
+    ///
+    /// Semantic `pin_nets` seed the map. Unless the sheet is an unplaced coordinate-free import
+    /// (no wires, no labels, every origin at zero), symbol-resolved `pins` are run through
+    /// [`extract_connectivity`] and every pin that geometry ties to something non-trivial takes
+    /// its extracted net, so a routed drawing is the source of truth while still-isolated pins
+    /// keep their semantic net (exactly how the netlister resolves them).
+    ///
+    /// Net names never depend on coordinates or traversal order: explicitly named nets (labels,
+    /// ports, wire hints) keep their name; an anonymous net adopts the smallest semantic
+    /// `pin_nets` name among its pins when no other net claims it, else `net@<REFDES>.<PIN>` of its
+    /// smallest pin.
+    #[must_use]
+    pub fn effective_pin_nets(&self, pins: Option<&[ResolvedPin]>) -> PinNetMap {
+        let mut out: PinNetMap = BTreeMap::new();
+        for (_, inst) in self.instances.iter() {
+            let entry = out.entry(inst.refdes.clone()).or_default();
+            for (pin, net) in &inst.pin_nets {
+                let net = net.trim();
+                if !net.is_empty() {
+                    entry.insert(pin.clone(), net.to_owned());
+                }
+            }
+        }
+        let unplaced = self.wires.is_empty()
+            && self.labels.is_empty()
+            && self
+                .instances
+                .iter()
+                .all(|(_, i)| i.origin == PointI64::default());
+        let Some(pins) = pins.filter(|_| !unplaced) else {
+            return out;
+        };
+        let Ok(graph) = extract_connectivity(self, pins) else {
+            return out;
+        };
+
+        let mut claimed: BTreeSet<String> = BTreeSet::new();
+        let mut names: BTreeMap<&str, String> = BTreeMap::new();
+        let mut anonymous: Vec<(&PinRef, &str, &ExtractedNet)> = Vec::new();
+        for (key, net) in &graph.nets {
+            if is_trivial_net(net) {
+                continue;
+            }
+            if net.explicit_names.contains(&net.name) {
+                claimed.insert(net.name.clone());
+                names.insert(key.as_str(), net.name.clone());
+            } else if let Some(first) = net.pins.iter().min() {
+                anonymous.push((first, key.as_str(), net));
+            }
+        }
+        // Process anonymous nets in pin order so collisions resolve independently of the
+        // extractor's traversal-order `net_NNNN` keys.
+        anonymous.sort_by(|a, b| a.0.cmp(b.0));
+        for (first, key, net) in anonymous {
+            let hinted = net
+                .pins
+                .iter()
+                .filter_map(|p| out.get(&p.refdes)?.get(&p.pin))
+                .min()
+                .filter(|n| !claimed.contains(*n))
+                .cloned();
+            let name = hinted.unwrap_or_else(|| format!("net@{}.{}", first.refdes, first.pin));
+            claimed.insert(name.clone());
+            names.insert(key, name);
+        }
+        for ((refdes, pin), key) in &graph.pin_to_net {
+            if let Some(name) = names.get(key.as_str()) {
+                out.entry(refdes.clone())
+                    .or_default()
+                    .insert(pin.clone(), name.clone());
+            }
+        }
+        out
+    }
+}
+
+/// A lone pin touching nothing drawn carries no geometric information.
+fn is_trivial_net(net: &ExtractedNet) -> bool {
+    net.pins.len() <= 1
+        && net.wire_indices.is_empty()
+        && net.explicit_names.is_empty()
+        && net.port_names.is_empty()
+        && net.label_kinds.is_empty()
+}
+
+/// `snake_case` serde tag of a unit enum (`"in_out"`, `"monte_carlo"`).
+fn enum_tag<T: serde::Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(s)) => s,
+        Ok(other) => other.to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+/// Canonical JSON text of `value` with object keys sorted at every depth (independent of
+/// `serde_json`'s `preserve_order` feature).
+fn canonical_json_value(value: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_json_value(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                canonical_json_value(&map[key], out);
+            }
+            out.push('}');
+        }
+        scalar => out.push_str(&scalar.to_string()),
+    }
+}
+
+/// Length-prefixed, type-tagged SHA-256 stream: no two distinct field sequences collide by
+/// concatenation.
+#[derive(Default)]
+struct ElecHasher(Sha256);
+
+impl ElecHasher {
+    fn len(&mut self, n: usize) {
+        self.u64(n as u64);
+    }
+
+    fn u64(&mut self, v: u64) {
+        self.0.update(v.to_le_bytes());
+    }
+
+    fn flag(&mut self, b: bool) {
+        self.0.update([u8::from(b)]);
+    }
+
+    fn str(&mut self, s: &str) {
+        self.len(s.len());
+        self.0.update(s.as_bytes());
+    }
+
+    fn opt(&mut self, s: Option<&str>) {
+        match s {
+            None => self.flag(false),
+            Some(v) => {
+                self.flag(true);
+                self.str(v);
+            }
+        }
+    }
+
+    fn f64(&mut self, v: f64) {
+        // `-0.0 == 0.0` electrically; every other value hashes by its exact bits.
+        let v = if v == 0.0 { 0.0 } else { v };
+        self.u64(v.to_bits());
+    }
+
+    /// Parameter value: SI-number literals by value, anything else (expressions, model names)
+    /// by trimmed text.
+    fn value(&mut self, raw: &str) {
+        let text = raw.trim();
+        match parse_si_number(text) {
+            Ok(v) if v.is_finite() => {
+                self.str("num");
+                self.f64(v);
+            }
+            _ => {
+                self.str("text");
+                self.str(text);
+            }
+        }
+    }
+
+    fn params(&mut self, params: &BTreeMap<String, String>) {
+        self.len(params.len());
+        for (key, value) in params {
+            self.str(key.trim());
+            self.value(value);
+        }
+    }
+
+    fn em_block(&mut self, em: Option<&EmBlockSpec>) {
+        let Some(em) = em else {
+            self.flag(false);
+            return;
+        };
+        self.flag(true);
+        self.str(&em.source);
+        self.str(&em.stackup);
+        self.opt(em.ports.as_deref());
+        self.opt(em.tier.as_deref());
+        self.len(em.params.len());
+        for (key, value) in &em.params {
+            self.str(key);
+            self.f64(*value);
+        }
+        self.len(em.port_map.len());
+        for (pin, port) in &em.port_map {
+            self.str(pin);
+            self.str(port);
+        }
+        for v in [em.f_start_ghz, em.f_stop_ghz] {
+            self.flag(v.is_some());
+            self.f64(v.unwrap_or(0.0));
+        }
+        self.flag(em.points.is_some());
+        self.u64(em.points.unwrap_or(0) as u64);
+    }
+
+    fn finish(self) -> String {
+        format!("sha256:{:x}", self.0.finalize())
     }
 }
 

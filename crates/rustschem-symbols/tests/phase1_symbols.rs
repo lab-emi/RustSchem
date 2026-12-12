@@ -337,7 +337,10 @@ fn normative_pin_geometry_matches_visual_style() {
     let nmos3: &[(&str, i64, i64)] = &[("G", -2, 0), ("D", 1, 2), ("S", 1, -2)];
     let pmos3: &[(&str, i64, i64)] = &[("G", -2, 0), ("S", 1, 2), ("D", 1, -2)];
     let npn: &[(&str, i64, i64)] = &[("B", -2, 0), ("C", 1, 2), ("E", 1, -2)];
+    // IHP SG13G2 HBTs and substrate-isolated passives expose an optional bulk `BN` pin.
+    let npn_bn: &[(&str, i64, i64)] = &[("B", -2, 0), ("C", 1, 2), ("E", 1, -2), ("BN", -1, -2)];
     let pn: &[(&str, i64, i64)] = &[("P", 0, 2), ("N", 0, -2)];
+    let pn_bn: &[(&str, i64, i64)] = &[("P", 0, 2), ("N", 0, -2), ("BN", -1, 0)];
     let p12: &[(&str, i64, i64)] = &[("P1", 0, 2), ("P2", 0, -2)];
     let amp: &[(&str, i64, i64)] = &[("INP", -3, 1), ("INN", -3, -1), ("OUT", 3, 0)];
     let mos_bbox = rect_g(-2, -2, 2, 2);
@@ -359,7 +362,7 @@ fn normative_pin_geometry_matches_visual_style() {
         ("analog_basic:pmos_3t", pmos3, Some(mos_bbox)),
         ("analog_basic:pmos_bubble", pmos3, Some(mos_bbox)),
         ("analog_basic:npn", npn, Some(mos_bbox)),
-        ("ihp:npn13G2", npn, Some(mos_bbox)),
+        ("ihp:npn13G2", npn_bn, Some(mos_bbox)),
         ("analog_basic:res", pn, Some(two_bbox)),
         ("analog_basic:cap", pn, Some(two_bbox)),
         ("analog_basic:ind", pn, Some(two_bbox)),
@@ -370,10 +373,10 @@ fn normative_pin_geometry_matches_visual_style() {
         ("analog_basic:vpwl", pn, Some(two_bbox)),
         ("analog_basic:idc", pn, Some(two_bbox)),
         ("analog_basic:b_source", pn, Some(two_bbox)),
-        ("ihp:rhigh", pn, Some(two_bbox)),
-        ("ihp:rppd", pn, Some(two_bbox)),
+        ("ihp:rhigh", pn_bn, Some(two_bbox)),
+        ("ihp:rppd", pn_bn, Some(two_bbox)),
         ("ihp:cmim", pn, Some(two_bbox)),
-        ("ihp:rfcmim", pn, Some(two_bbox)),
+        ("ihp:rfcmim", pn_bn, Some(two_bbox)),
         ("ihp:inductor2", pn, Some(two_bbox)),
         ("sky130:cap_mim_m3", pn, Some(two_bbox)),
         ("rf_ems:rf_port", pn, Some(two_bbox)),

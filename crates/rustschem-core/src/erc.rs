@@ -27,6 +27,10 @@ pub const ERC_CYCLIC_HIERARCHY: &str = "ERC_CYCLIC_HIERARCHY";
 pub const ERC_DANGLING_WIRE: &str = "ERC_DANGLING_WIRE";
 pub const ERC_CONFLICTING_NET_NAMES: &str = "ERC_CONFLICTING_NET_NAMES";
 pub const ERC_EM_PORT_MISMATCH: &str = "ERC_EM_PORT_MISMATCH";
+/// Warning: a net reaches exactly one device pin (a dead end behind a wire stub or label).
+pub const ERC_FLOATING_NET: &str = "ERC_FLOATING_NET";
+/// Warning: SPICE analyses are enabled but nothing ties the circuit to reference node `0`.
+pub const ERC_NO_GROUND: &str = "ERC_NO_GROUND";
 
 /// Symbol/instance metadata supplied to the symbol-agnostic ERC kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,13 +104,63 @@ pub fn rail_kind(name: &str) -> Option<LabelKind> {
     }
 }
 
+/// Parameters whose values are names or identifiers rather than numeric expressions
+/// (e.g. a net label's `net = vout`, a port's `name = vout`, a PDK `corner = tt`).
 fn string_parameter(key: &str) -> bool {
     [
-        "model", "file", "ports", "type", "corner", "stackup", "tier", "source", "path", "library",
+        "model",
+        "file",
+        "ports",
+        "type",
+        "corner",
+        "stackup",
+        "tier",
+        "source",
+        "path",
+        "library",
         "section",
+        "net",
+        "name",
+        "label",
+        "netname",
+        "net_name",
+        "pin",
+        "port",
+        "text",
+        "direction",
+        "kind",
+        "dialect",
+        "variant",
+        "pdk",
+        "em_model",
+        "subckt",
     ]
     .iter()
     .any(|k| key.eq_ignore_ascii_case(k))
+}
+
+/// SPICE reference node names (`0` / `gnd`), as the netlister maps them.
+#[must_use]
+pub fn is_reference_net_name(name: &str) -> bool {
+    let name = name.trim();
+    name == "0" || name.eq_ignore_ascii_case("gnd")
+}
+
+/// True when the sheet is tied to SPICE reference node `0`: a ground symbol, a net named
+/// `0`/`gnd`, or (for coordinate-free imports) a `0`/`gnd` pin-net hint.
+fn has_reference_node(db: &SchematicDb, graph: &ConnectivityGraph) -> bool {
+    graph.nets.values().any(|n| {
+        is_reference_net_name(&n.name) || n.explicit_names.iter().any(|s| is_reference_net_name(s))
+    }) || db.instances.iter().any(|(_, inst)| {
+        matches!(inst.symbol.as_str(), "analog_basic:gnd" | "rf_ems:gnd_rf")
+            || inst.pin_nets.values().any(|s| is_reference_net_name(s))
+    })
+}
+
+/// Analyses that require a DC reference node in the generated SPICE deck.
+fn needs_reference(kind: crate::AnalysisKind) -> bool {
+    use crate::AnalysisKind::{Ac, Dc, Hb, Noise, Op, Pss, Sp, Tran};
+    matches!(kind, Op | Dc | Ac | Tran | Noise | Sp | Hb | Pss)
 }
 
 // Traverse instantiation edges, not ownership of nested sheet definitions.
@@ -229,10 +283,28 @@ pub fn check_erc(
             d.net = net.map(|n| n.name.clone());
             emit(d);
         };
-        if p.direction == PinDirection::Input || p.is_mos_gate_or_bjt_base {
+        let floating_input = p.direction == PinDirection::Input || p.is_mos_gate_or_bjt_base;
+        if floating_input {
             fault(ERC_FLOATING_INPUT, "has no driver or external connection");
         }
-        if net.is_none_or(|n| n.wire_indices.is_empty() && n.label_kinds.is_empty()) {
+        if let Some(n) = net.filter(|n| !n.wire_indices.is_empty() || !n.label_kinds.is_empty()) {
+            // A wire stub or a lone label makes a pin look connected, but the net still
+            // reaches no other pin or port: a dead end (e.g. `Rc n2 n2r` with `n2r` unused).
+            if !floating_input && !p.optional_bulk {
+                let mut d = Diagnostic::warning(
+                    ERC_FLOATING_NET,
+                    format!(
+                        "Net {} is a dead end: it only reaches {}.{}",
+                        n.name, p.refdes, p.pin
+                    ),
+                );
+                d.refdes = Some(p.refdes.clone());
+                d.pin = Some(p.pin.clone());
+                d.net = Some(n.name.clone());
+                d.location = Some(p.pos);
+                emit(d);
+            }
+        } else {
             let mos_bulk = p.pin.eq_ignore_ascii_case("B")
                 && infos.get(p.refdes.as_str()).is_some_and(|i| {
                     i.valid_pin_names.len() >= 4
@@ -346,6 +418,21 @@ pub fn check_erc(
                 ));
             }
         }
+    }
+    if db
+        .analyses
+        .iter()
+        .any(|(_, a)| a.enabled && needs_reference(a.kind))
+        && !db.instances.is_empty()
+        && !has_reference_node(db, graph)
+    {
+        emit(Diagnostic::warning(
+            ERC_NO_GROUND,
+            "SPICE analyses are enabled but no net is tied to reference node 0: \
+             place an analog_basic:gnd symbol (or name a net `gnd`/`0`), e.g. a 0 V source \
+             from `vss` to ground"
+                .to_owned(),
+        ));
     }
     if let Some(name) = cycle(db) {
         emit(Diagnostic::error(

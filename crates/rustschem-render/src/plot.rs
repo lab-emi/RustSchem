@@ -28,10 +28,16 @@ use crate::{
     TextVAlign, TriPrim, Viewport, render_cpu_rgba,
 };
 
+mod mixed;
+pub use mixed::{
+    BridgePlotMarker, BusFormat, DigitalPlotSeries, MixedPrimitive, paint_mixed_scene,
+};
+
 /// Supported scientific plot modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlotKind {
+    Mixed,
     Waveform,
     Bode,
     Smith,
@@ -44,6 +50,7 @@ pub enum PlotKind {
 impl PlotKind {
     pub fn parse(s: &str) -> SchemResult<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "mixed" => Ok(Self::Mixed),
             "waveform" | "wave" | "tran" | "dc" | "xy" => Ok(Self::Waveform),
             "bode" | "ac" => Ok(Self::Bode),
             "smith" | "sp" | "rf" => Ok(Self::Smith),
@@ -61,6 +68,7 @@ impl PlotKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Mixed => "mixed",
             Self::Waveform => "waveform",
             Self::Bode => "bode",
             Self::Smith => "smith",
@@ -210,6 +218,12 @@ pub struct PlotSpec {
     #[serde(default)]
     pub real_series: Vec<RealSeries>,
     #[serde(default)]
+    pub digital_series: Vec<DigitalPlotSeries>,
+    #[serde(default)]
+    pub bridge_markers: Vec<BridgePlotMarker>,
+    #[serde(default)]
+    pub time_window: Option<(f64, f64)>,
+    #[serde(default)]
     pub complex_series: Vec<ComplexSeries>,
     #[serde(default)]
     pub cursors: Option<DualCursorSpec>,
@@ -222,7 +236,8 @@ pub struct PlotSpec {
     #[serde(default)]
     pub smith_q_circles: Vec<f64>,
     #[serde(default)]
-    /// Defaults to 16 sample spacings if the symbol time is unknown.
+    /// `None` estimates it from the steady-state record ([`estimate_eye_unit_interval`]),
+    /// else 16 sample spacings.
     pub eye_unit_interval_s: Option<f64>,
     #[serde(default)]
     pub hist_bins: usize,
@@ -244,6 +259,9 @@ impl Default for PlotSpec {
             log_x: false,
             log_y: false,
             real_series: Vec::new(),
+            digital_series: vec![],
+            bridge_markers: vec![],
+            time_window: None,
             complex_series: Vec::new(),
             cursors: None,
             z0_ohm: 50.0,
@@ -264,6 +282,8 @@ pub struct PlotSummary {
     pub kind: Option<PlotKind>,
     #[serde(default)]
     pub cursors: Vec<CursorReadout>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub digital_cursors: BTreeMap<String, [String; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bode: Option<BodeMetrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -857,7 +877,9 @@ fn eye(series: &RealSeries, ui: Option<f64>) -> SchemResult<Eye> {
     if series.x.len() < 2 || series.x.windows(2).any(|p| p[1] <= p[0]) {
         return Err(invalid("eye diagram needs increasing time samples"));
     }
-    let ui = ui.unwrap_or(16.0 * (series.x[1] - series.x[0]));
+    let ui = ui
+        .or_else(|| estimate_eye_unit_interval(&series.x, &series.y))
+        .unwrap_or(16.0 * (series.x[1] - series.x[0]));
     if !ui.is_finite() || ui <= 0.0 {
         return Err(invalid("unit interval must be positive"));
     }
@@ -928,6 +950,178 @@ fn eye(series: &RealSeries, ui: Option<f64>) -> SchemResult<Eye> {
         left,
         right,
     })
+}
+
+/// Fraction of the record treated as start-up (power-on flatline, oscillator build-up) and
+/// ignored by [`estimate_eye_unit_interval`] / [`estimate_steady_period`].
+const STARTUP_FRACTION: f64 = 0.4;
+
+/// Mid-level crossings `(time, rising)` of the steady-state window `[t0 + 0.4 (t1 - t0), t1]`
+/// (the whole record when that window is too short), with 10 % hysteresis so ringing and
+/// start-up glitches never register as edges.
+fn steady_crossings(x: &[f64], y: &[f64]) -> Vec<(f64, bool)> {
+    let len = x.len().min(y.len());
+    if len < 4 {
+        return Vec::new();
+    }
+    let (t0, t1) = (x[0], x[len - 1]);
+    let scan = |start: usize| -> Vec<(f64, bool)> {
+        let (lo, hi) = extents(&y[start..len]);
+        if !lo.is_finite() || !hi.is_finite() || hi <= lo {
+            return Vec::new();
+        }
+        let mid = lo.midpoint(hi);
+        let band = 0.1 * (hi - lo);
+        let mut state: Option<bool> = None;
+        let mut out = Vec::new();
+        // Last sample index on each side of `mid` (for interpolating the crossing time).
+        let mut last_low: Option<usize> = None;
+        let mut last_high: Option<usize> = None;
+        for i in start..len {
+            let v = y[i];
+            if !v.is_finite() || !x[i].is_finite() {
+                continue;
+            }
+            if v < mid {
+                last_low = Some(i);
+            } else {
+                last_high = Some(i);
+            }
+            let next = if v > mid + band {
+                Some(true)
+            } else if v < mid - band {
+                Some(false)
+            } else {
+                None
+            };
+            let (Some(level), Some(prev)) = (next, state) else {
+                if next.is_some() {
+                    state = next;
+                }
+                continue;
+            };
+            if level != prev {
+                // Interpolate the mid crossing just after the last sample on the old side.
+                let j = if level { last_low } else { last_high };
+                if let Some(j) = j.filter(|&j| j + 1 < len) {
+                    let (a, b) = (y[j], y[j + 1]);
+                    let f = if b == a {
+                        0.0
+                    } else {
+                        ((mid - a) / (b - a)).clamp(0.0, 1.0)
+                    };
+                    out.push((x[j] + f * (x[j + 1] - x[j]), level));
+                }
+                state = Some(level);
+            }
+        }
+        out
+    };
+    let start = x[..len].partition_point(|&t| t < t0 + STARTUP_FRACTION * (t1 - t0));
+    let steady = if len - start >= 8 {
+        scan(start)
+    } else {
+        Vec::new()
+    };
+    if steady.len() >= 3 { steady } else { scan(0) }
+}
+
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.retain(|d| d.is_finite() && *d > 0.0);
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    Some(v[v.len() / 2])
+}
+
+/// Steady-state period of a periodic (clock / oscillator) signal: the median spacing of
+/// rising mid-level crossings after the start-up window, accepted only when every period is
+/// within 10 % of the median. `None` for aperiodic data or too few edges.
+#[must_use]
+pub fn estimate_steady_period(x: &[f64], y: &[f64]) -> Option<f64> {
+    let rising: Vec<f64> = steady_crossings(x, y)
+        .into_iter()
+        .filter_map(|(t, up)| up.then_some(t))
+        .collect();
+    if rising.len() < 3 {
+        return None;
+    }
+    let periods: Vec<f64> = rising.windows(2).map(|w| w[1] - w[0]).collect();
+    let period = median(periods.clone())?;
+    periods
+        .iter()
+        .all(|p| (p - period).abs() <= 0.1 * period)
+        .then_some(period)
+}
+
+/// Eye-diagram unit interval estimated from the steady-state part of the record (the first
+/// 40 % is ignored so a start-up flatline or build-up glitch cannot win). A periodic clock /
+/// oscillator locks onto its steady period `T` and folds at the `1010` bit time `T / 2`, so
+/// both logic levels appear at the eye center; aperiodic data uses the typical shortest
+/// crossing spacing (mean of spacings near the 20th percentile).
+#[must_use]
+pub fn estimate_eye_unit_interval(x: &[f64], y: &[f64]) -> Option<f64> {
+    if let Some(period) = estimate_steady_period(x, y) {
+        return Some(0.5 * period);
+    }
+    let edges = steady_crossings(x, y);
+    let mut spacings: Vec<f64> = edges
+        .windows(2)
+        .map(|w| w[1].0 - w[0].0)
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .collect();
+    if spacings.is_empty() {
+        return None;
+    }
+    spacings.sort_by(f64::total_cmp);
+    let q = spacings[(spacings.len() - 1) / 5];
+    let near: Vec<f64> = spacings
+        .iter()
+        .copied()
+        .filter(|d| (0.75 * q..=1.25 * q).contains(d))
+        .collect();
+    Some(near.iter().sum::<f64>() / near.len().max(1) as f64).filter(|u| *u > 0.0)
+}
+
+fn nice_ceil(v: f64) -> f64 {
+    if !(v.is_finite() && v > 0.0) {
+        return v;
+    }
+    let p = 10f64.powf(v.log10().floor());
+    [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+        .into_iter()
+        .map(|m| m * p)
+        .find(|c| *c >= v * (1.0 - 1e-12))
+        .unwrap_or(10.0 * p)
+}
+
+/// Default upper frequency of an FFT view: when the Nyquist frequency exceeds 20x the detected
+/// fundamental (e.g. a 3.6 GHz ring oscillator sampled to 800 GHz), cap the axis at a clean
+/// rounded value of about 10.5x-13x the fundamental so at least 10 harmonics stay visible
+/// instead of squashing the spectrum into the leftmost few percent. `None` keeps the full
+/// range.
+#[must_use]
+pub fn fft_auto_x_max(freq: &[f64], db: &[f64]) -> Option<f64> {
+    let n = freq.len().min(db.len());
+    let peak = (0..n)
+        .filter(|&i| freq[i] > 0.0 && db[i].is_finite())
+        .max_by(|&a, &b| db[a].total_cmp(&db[b]))?;
+    let f0 = freq[peak];
+    let nyquist = *freq[..n].last()?;
+    if !(f0 > 0.0 && nyquist > 20.0 * f0) {
+        return None;
+    }
+    Some(nice_ceil(10.5 * f0).min(nyquist))
+}
+
+/// Axis caption and unit for an x label: `temp-sweep` / `temp` become `Temperature` in `°C`.
+fn x_axis_caption(label: &str) -> (String, &str) {
+    if label.to_ascii_lowercase().contains("temp") {
+        ("Temperature (°C)".to_owned(), "°C")
+    } else {
+        (label.to_owned(), axis_unit(label))
+    }
 }
 
 fn extents(data: &[f64]) -> (f64, f64) {
@@ -1132,6 +1326,10 @@ impl PlotCanvas {
             return Err(invalid("invalid plot dimensions"));
         }
         let (cards, rows) = match spec.kind {
+            PlotKind::Mixed => (
+                2,
+                5 + (spec.real_series.len() + spec.digital_series.len()) * 2,
+            ),
             PlotKind::Waveform | PlotKind::Sweep if spec.cursors.is_some() => {
                 (2, spec.real_series.len() + 11)
             }
@@ -1144,6 +1342,11 @@ impl PlotCanvas {
         };
         let row_height = if h < 500. { 17. } else { 21. };
         let needed = (62. + 48. * cards as f64 + row_height * rows as f64).max(380.);
+        let needed = if spec.kind == PlotKind::Mixed {
+            needed.max(230. + mixed::lane_count(spec) as f64 * 28.)
+        } else {
+            needed
+        };
         let scale = (w / 680.0).min(h / needed).min(1.0);
         let (width, height) = (w / scale, h / scale);
         let colors = Palette::new(theme);
@@ -1282,12 +1485,14 @@ fn decimal(value: f64, digits: usize) -> String {
 }
 
 fn si(v: f64, unit: &str) -> String {
-    let exp =
-        if v == 0.0 || !v.is_finite() || matches!(unit, "dB" | "dBc" | "°" | "UI" | "%" | "deg") {
-            0
-        } else {
-            ((v.abs().log10() / 3.0).floor() as i32).clamp(-5, 5)
-        };
+    let exp = if v == 0.0
+        || !v.is_finite()
+        || matches!(unit, "dB" | "dBc" | "°" | "°C" | "UI" | "%" | "deg")
+    {
+        0
+    } else {
+        ((v.abs().log10() / 3.0).floor() as i32).clamp(-5, 5)
+    };
     let prefix = ["f", "p", "n", "µ", "m", "", "k", "M", "G", "T", "P"][(exp + 5) as usize];
     let num = decimal(v / 10.0_f64.powi(3 * exp), 3);
     format!("{num} {prefix}{unit}").trim_end().to_owned()
@@ -1547,7 +1752,7 @@ fn draw_waveform(c: &mut PlotCanvas, s: &PlotSpec, summary: &mut PlotSummary) ->
     let sweep = (s.kind == PlotKind::Sweep).then_some(s.real_series.len());
     let mut groups = BTreeMap::new();
     let mut xrange = Scale::empty(s.log_x);
-    let x_unit = axis_unit(&s.x_label);
+    let (x_caption, x_unit) = x_axis_caption(&s.x_label);
     for (i, series) in s.real_series.iter().enumerate() {
         let (ys, ids) = groups
             .entry(series.axis_group)
@@ -1603,7 +1808,7 @@ fn draw_waveform(c: &mut PlotCanvas, s: &PlotSpec, summary: &mut PlotSummary) ->
         } else {
             &first.name
         };
-        axes.draw(c, k, &s.x_label, x_unit, label, &first.unit_y, k + 1 == n);
+        axes.draw(c, k, &x_caption, x_unit, label, &first.unit_y, k + 1 == n);
         for &i in ids {
             let series = &s.real_series[i];
             let pen = palette.trace(i, sweep);
@@ -1929,13 +2134,22 @@ fn draw_fft(c: &mut PlotCanvas, s: &PlotSpec, summary: &mut PlotSummary) -> Sche
         .map(|series| spectrum(series, &s.x_label))
         .collect::<SchemResult<Vec<_>>>()?;
     let (mut x, mut y) = (Scale::empty(s.log_x), Scale::empty(false));
+    // Linear axes zoom onto the first ~10 harmonics when Nyquist is far above them.
+    let x_max = if s.log_x {
+        None
+    } else {
+        fft_auto_x_max(&spectra[0].freq, &spectra[0].db)
+    };
     for r in &spectra {
         for (&freq, &db) in r.freq.iter().zip(&r.db) {
-            if !s.log_x || freq > 0.0 {
+            if (!s.log_x || freq > 0.0) && x_max.is_none_or(|m| freq <= m) {
                 x.include(freq);
                 y.include(db);
             }
         }
+    }
+    if let Some(m) = x_max {
+        x.include(m);
     }
     let axes = Axes {
         area: c.pane(0, 1),
@@ -1950,7 +2164,23 @@ fn draw_fft(c: &mut PlotCanvas, s: &PlotSpec, summary: &mut PlotSummary) -> Sche
     axes.draw(c, 0, "Frequency", "Hz", "Spectrum", unit, true);
     let col = c.colors;
     for (i, r) in spectra.iter().enumerate() {
-        axes.trace(c, &r.freq, &r.db, col.trace(i, None));
+        if let Some(limit) = x_max {
+            let cut = r.freq.partition_point(|&f| f <= limit);
+            let mut fx = r.freq[..cut].to_vec();
+            let mut dy = r.db[..cut].to_vec();
+            if let (Some(&f0), Some(&f1), Some(&y0), Some(&y1)) =
+                (fx.last(), r.freq.get(cut), dy.last(), r.db.get(cut))
+                && f0 < limit
+                && f1 > f0
+            {
+                let t = (limit - f0) / (f1 - f0);
+                fx.push(limit);
+                dy.push(y0 + t * (y1 - y0));
+            }
+            axes.trace(c, &fx, &dy, col.trace(i, None));
+        } else {
+            axes.trace(c, &r.freq, &r.db, col.trace(i, None));
+        }
     }
     let m = &spectra[0].metrics;
     c.marker(
@@ -2132,6 +2362,7 @@ fn compose(spec: &PlotSpec, theme: &ThemePalette) -> SchemResult<(PlotCanvas, Pl
         return Err(invalid("plot requires at least one real series"));
     }
     match spec.kind {
+        PlotKind::Mixed => mixed::draw_mixed(&mut c, spec, &mut summary)?,
         PlotKind::Waveform | PlotKind::Sweep => draw_waveform(&mut c, spec, &mut summary)?,
         PlotKind::Smith => draw_smith(&mut c, spec)?,
         PlotKind::Bode => draw_bode(&mut c, spec, &mut summary)?,

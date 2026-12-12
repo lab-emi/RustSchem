@@ -100,15 +100,24 @@ pub fn resolve_pdk_context(pdk: Option<PdkKind>, corner: ProcessCorner) -> Resol
     let mut context = ResolvedPdkContext {
         pdk,
         corner,
-        osdi_paths: discover_osdi(),
         ..Default::default()
     };
-    if let Some(kind) = pdk
-        && let Some((dir, via)) = discover_models(kind)
-    {
-        context.root_via = Some(via);
-        context.include_lines = model_lines(&dir, kind, corner);
+    let mut pdk_osdi_dirs = Vec::new();
+    if let Some(kind) = pdk {
+        let installs = discover_model_dirs(kind);
+        if let Some((dir, via)) = installs.first() {
+            context.root_via = Some(via.clone());
+            context.include_lines = model_lines(dir, kind, corner);
+        }
+        // The selected install supplies the model cards. Compiled OSDI models are
+        // version-agnostic CMC binaries, so any installed copy of the same PDK
+        // (e.g. a second hash under `~/pdks`) may provide a missing one.
+        pdk_osdi_dirs = installs
+            .into_iter()
+            .map(|(dir, _)| dir.join("osdi"))
+            .collect();
     }
+    context.osdi_paths = discover_osdi(pdk_osdi_dirs);
     context
 }
 
@@ -120,8 +129,15 @@ fn env_path(key: &str) -> Option<PathBuf> {
 
 fn ancestor_dirs(relative: &str) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
+    // The running executable's location makes discovery independent of the CWD
+    // (e.g. `<root>/.work/target/RustSchem/release/rustschem` finds `<root>/.work/osdi`).
+    let exe_dir = env::current_exe()
+        .ok()
+        .map(|p| p.canonicalize().unwrap_or(p))
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     for start in env::current_dir()
         .into_iter()
+        .chain(exe_dir)
         .chain([PathBuf::from(env!("CARGO_MANIFEST_DIR"))])
     {
         for parent in start.ancestors() {
@@ -134,20 +150,29 @@ fn ancestor_dirs(relative: &str) -> Vec<PathBuf> {
     dirs
 }
 
-fn discover_osdi() -> Vec<PathBuf> {
+/// OpenVAF compact models used by the supported PDK model cards: PSP103 (IHP MOS),
+/// VBIC 1.3 4-/5-terminal (IHP `npn13G2` uses the 5-terminal self-heating `c b e s t` form),
+/// BSIM4, and R3-CMC (IHP `rhigh` / `rppd` / `rsil` three-terminal resistors).
+const OSDI_FILES: [&str; 6] = [
+    "psp103.osdi",
+    "psp103_nqs.osdi",
+    "vbic_1p3.osdi",
+    "vbic_1p3_5t.osdi",
+    "bsim4.osdi",
+    "r3_cmc.osdi",
+];
+
+fn discover_osdi(pdk_osdi_dirs: Vec<PathBuf>) -> Vec<PathBuf> {
     let dirs: Vec<_> = env_path("RUSTEDA_OSDI_DIR")
         .into_iter()
         .chain(ancestor_dirs(".work/osdi"))
+        // Open-PDK installs that ran `make` keep compiled models in `libs.tech/ngspice/osdi`.
+        .chain(pdk_osdi_dirs.into_iter().filter(|d| d.is_dir()))
         .collect();
-    [
-        "psp103.osdi",
-        "psp103_nqs.osdi",
-        "vbic_1p3.osdi",
-        "bsim4.osdi",
-    ]
-    .into_iter()
-    .filter_map(|file| dirs.iter().map(|d| d.join(file)).find(|p| p.is_file()))
-    .collect()
+    OSDI_FILES
+        .into_iter()
+        .filter_map(|file| dirs.iter().map(|d| d.join(file)).find(|p| p.is_file()))
+        .collect()
 }
 
 fn children(dir: &Path) -> Vec<PathBuf> {
@@ -162,7 +187,8 @@ fn children(dir: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn discover_models(kind: PdkKind) -> Option<(PathBuf, String)> {
+/// Every installed copy of `kind`'s `libs.tech/ngspice` directory, in priority order.
+fn discover_model_dirs(kind: PdkKind) -> Vec<(PathBuf, String)> {
     let (key, prefix) = match kind {
         PdkKind::IhpSg13g2 => ("RUSTEDA_IHP_PDK_ROOT", "ihp"),
         PdkKind::Sky130A => ("RUSTEDA_SKY130_ROOT", "sky130"),
@@ -173,9 +199,15 @@ fn discover_models(kind: PdkKind) -> Option<(PathBuf, String)> {
         .filter_map(|k| env_path(k).map(|p| (p, k)))
         .chain(env::current_dir().ok().map(|p| (p.join("pdks"), "pdks")))
         .chain(env_path("HOME").map(|p| (p.join("pdks"), "$HOME/pdks")));
+    let mut found: Vec<(PathBuf, String)> = Vec::new();
+    let mut push = |dir: PathBuf, via: &str| {
+        if !found.iter().any(|(d, _)| *d == dir) {
+            found.push((dir, via.to_owned()));
+        }
+    };
     for (base, via) in roots {
         if let Some(dir) = models_under(&base, kind) {
-            return Some((dir, via.into()));
+            push(dir, via);
         }
         // Only visit known package layouts, never walk an entire PDK recursively.
         for package in children(&base) {
@@ -187,17 +219,17 @@ fn discover_models(kind: PdkKind) -> Option<(PathBuf, String)> {
             if package_name.starts_with(prefix) {
                 for version in std::iter::once(package.clone()).chain(children(&package)) {
                     if let Some(dir) = models_under(&version, kind) {
-                        return Some((dir, via.into()));
+                        push(dir, via);
                     }
                 }
             } else if package.join("root").is_dir()
                 && let Some(dir) = models_under(&package, kind)
             {
-                return Some((dir, via.into()));
+                push(dir, via);
             }
         }
     }
-    None
+    found
 }
 
 fn models_under(base: &Path, kind: PdkKind) -> Option<PathBuf> {

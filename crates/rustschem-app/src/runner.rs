@@ -12,8 +12,11 @@
 //!   [`WorkbenchState::needs_redraw`]. There is no busy loop.
 //! * Trackpad pinch zooms around the cursor; wheel / two-finger scroll and drags pan & zoom via
 //!   the Canvas tab; dropped files open in place.
-//! * `--watch-focus <focus.json>` polls the file's mtime every 150 ms on a helper thread and
-//!   pushes parsed cross-probe focus updates to the UI thread (RustLayout-compatible payload).
+//! * `--watch-focus <focus.json>` polls the file's mtime every 25 ms on a helper thread and
+//!   pushes parsed cross-probe updates to the UI thread: semantic `rusteda.focus.v1` messages
+//!   (echo-suppressed by `origin` / `seq`, resolved to instances and nets, eased camera glide) and
+//!   legacy coordinate payloads. `Focus Layout` publishes to the same file, so the link with
+//!   `RustLayout` is bidirectional.
 
 #![deny(unsafe_code)]
 
@@ -33,15 +36,18 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
 
+use crate::cross_probe::{FocusMessage, FocusPayload, read_focus_payload};
 use crate::panels::{
     DockTab, HostAction, ViewportBridge, all_tabs_dock_state, default_dock_state,
     draw_workbench_ui, execute_host_action, log, open_file, poll_background,
 };
-use crate::state::{CrossProbeFocus, LaunchConfig, WorkbenchState, load_cross_probe_focus};
+use crate::state::{
+    CrossProbeFocus, LaunchConfig, SemanticFocusOutcome, WorkbenchState, load_cross_probe_focus,
+};
 use crate::theme::apply_theme;
 
 /// Poll interval of the `--watch-focus` cross-probe file watcher.
-pub const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(150);
+pub const FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Logical window size (points) used for the desktop window and headless frames.
 pub const DEFAULT_WINDOW_POINTS: [f32; 2] = [1512.0, 982.0];
@@ -54,8 +60,10 @@ pub const HEADLESS_PIXELS_PER_POINT: f32 = 2.0;
 pub enum UserEvent {
     /// A background tuner / simulation run finished.
     BackgroundUpdate,
-    /// The `--watch-focus` file changed and parsed successfully.
+    /// The `--watch-focus` file changed and holds a legacy coordinate payload.
     FocusUpdated(Box<CrossProbeFocus>),
+    /// The `--watch-focus` file changed and holds a `rusteda.focus.v1` semantic message.
+    SemanticFocus(Box<FocusMessage>),
     /// The `--watch-focus` file changed but could not be parsed.
     FocusError(String),
     /// Host actions (native dialogs) are queued; run them outside the redraw handler.
@@ -69,20 +77,37 @@ pub enum UserEvent {
 /// File change fingerprint (`mtime`, `len`).
 pub type FocusStamp = (SystemTime, u64);
 
-/// Check `path` once; returns the parsed focus when its `(mtime, len)` changed since `last`.
-///
-/// Missing files are ignored (the producer may not have written it yet).
-pub fn poll_focus_file(
-    path: &Path,
-    last: &mut Option<FocusStamp>,
-) -> Option<SchemResult<CrossProbeFocus>> {
+/// `Some(stamp)` when `path`'s `(mtime, len)` changed since `last` (missing files: `None`).
+fn changed_stamp(path: &Path, last: &mut Option<FocusStamp>) -> Option<FocusStamp> {
     let meta = std::fs::metadata(path).ok()?;
     let stamp = (meta.modified().ok()?, meta.len());
     if *last == Some(stamp) {
         return None;
     }
     *last = Some(stamp);
+    Some(stamp)
+}
+
+/// Check `path` once; returns the parsed legacy coordinate focus when its `(mtime, len)` changed
+/// since `last`.
+///
+/// Missing files are ignored (the producer may not have written it yet). A `rusteda.focus.v1`
+/// message is reported as an error here; [`poll_focus_payload`] accepts both formats.
+pub fn poll_focus_file(
+    path: &Path,
+    last: &mut Option<FocusStamp>,
+) -> Option<SchemResult<CrossProbeFocus>> {
+    changed_stamp(path, last)?;
     Some(load_cross_probe_focus(path))
+}
+
+/// Check `path` once; returns the parsed semantic or legacy payload when it changed since `last`.
+pub fn poll_focus_payload(
+    path: &Path,
+    last: &mut Option<FocusStamp>,
+) -> Option<SchemResult<FocusPayload>> {
+    changed_stamp(path, last)?;
+    Some(read_focus_payload(path))
 }
 
 /// Background `--watch-focus` thread; stopped and joined on drop.
@@ -106,9 +131,14 @@ impl FocusWatcher {
             .spawn(move || {
                 let mut last = None;
                 while !stop_flag.load(Ordering::Relaxed) {
-                    if let Some(result) = poll_focus_file(&path, &mut last) {
+                    if let Some(result) = poll_focus_payload(&path, &mut last) {
                         let event = match result {
-                            Ok(focus) => UserEvent::FocusUpdated(Box::new(focus)),
+                            Ok(FocusPayload::Semantic(msg)) => {
+                                UserEvent::SemanticFocus(Box::new(msg))
+                            }
+                            Ok(FocusPayload::Legacy(focus)) => {
+                                UserEvent::FocusUpdated(Box::new(focus))
+                            }
                             Err(e) => UserEvent::FocusError(format!("{}: {e}", path.display())),
                         };
                         if proxy.send_event(event).is_err() {
@@ -655,7 +685,7 @@ impl ApplicationHandler<UserEvent> for WorkbenchApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
             UserEvent::BackgroundUpdate => {
-                poll_background(&mut self.state);
+                poll_background(&mut self.state, &mut self.bridge);
             }
             UserEvent::FocusUpdated(focus) => {
                 let [w, h] = self.bridge.viewport_rect_px.unwrap_or([1600, 1000]);
@@ -666,6 +696,25 @@ impl ApplicationHandler<UserEvent> for WorkbenchApp {
                 self.state
                     .apply_cross_probe_focus(*focus, f64::from(w), f64::from(h));
                 log(&mut self.state, format!("[focus] {msg}"));
+            }
+            UserEvent::SemanticFocus(msg) => {
+                let [w, h] = self.bridge.viewport_rect_px.unwrap_or([1600, 1000]);
+                match self
+                    .state
+                    .apply_semantic_focus(&msg, f64::from(w), f64::from(h))
+                {
+                    // Our own `Focus Layout` publication read back from the shared file.
+                    SemanticFocusOutcome::Ignored(_) => {}
+                    SemanticFocusOutcome::Applied { .. } => {
+                        let line = format!(
+                            "[focus] {} #{}: {}",
+                            msg.origin,
+                            msg.seq,
+                            msg.describe_targets()
+                        );
+                        log(&mut self.state, line);
+                    }
+                }
             }
             UserEvent::FocusError(e) => {
                 self.state.status_banner = format!("watch-focus: {e}");
@@ -736,14 +785,15 @@ impl ApplicationHandler<UserEvent> for WorkbenchApp {
             }
             WindowEvent::RedrawRequested => {
                 self.repaint_at = None;
-                poll_background(&mut self.state);
+                poll_background(&mut self.state, &mut self.bridge);
+                let gliding = self.state.advance_camera_glide(Instant::now());
                 let outcome = gpu.render_frame(&mut self.state, &mut self.dock, &mut self.bridge);
                 gpu.sync_title(&self.state);
                 self.state.clear_redraw_flag();
                 if !self.bridge.pending_actions.is_empty() {
                     let _ = self.proxy.send_event(UserEvent::DrainActions);
                 }
-                if outcome.immediate || self.state.needs_redraw() {
+                if outcome.immediate || gliding || self.state.needs_redraw() {
                     gpu.window.request_redraw();
                     event_loop.set_control_flow(ControlFlow::Wait);
                 } else if let Some(delay) = outcome.repaint_after {
@@ -760,7 +810,7 @@ impl ApplicationHandler<UserEvent> for WorkbenchApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if poll_background(&mut self.state) {
+        if poll_background(&mut self.state, &mut self.bridge) {
             self.request_redraw();
         }
         if let Some(at) = self.repaint_at {
@@ -865,17 +915,34 @@ pub fn drive_panels_frame_headless_with_dock(
     state: &mut WorkbenchState,
     dock: &mut DockState<DockTab>,
 ) -> (egui::FullOutput, Vec<egui::ClippedPrimitive>) {
-    let ctx = egui::Context::default();
-    apply_theme(&ctx, state.theme);
     let mut bridge = ViewportBridge {
         fit_pending: true,
         ..Default::default()
     };
+    drive_headless_frames(state, dock, &mut bridge, &[], 3)
+}
+
+/// Run `passes` headless frames on one `egui` context with a caller-owned
+/// [`ViewportBridge`]; `events` (keys, pointer, text) are injected into the
+/// first pass only. Returns the final frame's output and tessellation.
+pub fn drive_headless_frames(
+    state: &mut WorkbenchState,
+    dock: &mut DockState<DockTab>,
+    bridge: &mut ViewportBridge,
+    events: &[egui::Event],
+    passes: usize,
+) -> (egui::FullOutput, Vec<egui::ClippedPrimitive>) {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx, state.theme);
     let mut output = egui::FullOutput::default();
-    for _ in 0..3 {
+    for pass in 0..passes.max(1) {
         output.textures_delta.clear();
-        output = ctx.run_ui(headless_input(), |ui| {
-            draw_workbench_ui(ui, state, dock, &mut bridge);
+        let mut input = headless_input();
+        if pass == 0 {
+            input.events = events.to_vec();
+        }
+        output = ctx.run_ui(input, |ui| {
+            draw_workbench_ui(ui, state, dock, bridge);
         });
     }
     output.textures_delta.clear();
@@ -989,6 +1056,7 @@ mod tests {
         let mut last = None;
         let missing = std::env::temp_dir().join("rustschem-no-such-focus-file.json");
         assert!(poll_focus_file(&missing, &mut last).is_none());
+        assert!(poll_focus_payload(&missing, &mut last).is_none());
         assert!(last.is_none());
     }
 }

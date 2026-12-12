@@ -2,19 +2,31 @@
   "schema": "rustschem.sheet.v1",
   "name": "bandgap",
   "pdk": "ihp-sg13g2",
-  "description": "IHP SG13G2 Banba-style (Brokaw/Banba family) current-mode bandgap reference: PMOS mirror M1-M3 driven by ideal op-amp A1 forcing va = vb; diode-connected npn13G2 Q1 (1x) and Q2 (N x) with PTAT resistor R1; ratioed rhigh R2A/R2B (CTAT currents) and output R3 (vref). Start-up circuit intentionally omitted (OP uses nodeset). Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "description": "IHP SG13G2 Banba-style (Brokaw/Banba family) current-mode bandgap reference: PMOS mirror M1-M3 driven by ideal op-amp A1 forcing va = vb; diode-connected npn13G2 Q1 (1x) and Q2 (N x) with PTAT resistor R1; ratioed rhigh R2A/R2B (CTAT currents) and output R3 (vref). Substrate pins (BN) of the npn13G2 and rhigh devices are tied to vss. A 0 V source V_SS ties the vss rail to simulator reference node 0 (analog_basic:gnd). Start-up circuit intentionally omitted: the OP and both DC sweeps are seeded by .nodeset on va/vb/vg/vx/vref. Phase 0 golden fixture: topology and integer geometry are canonical. RustSpice + IHP SG13G2 tt models (PSP103, VBIC 5-terminal, R3-CMC): vref = 0.737 V at 27 C, 2.9 mV span over -40..125 C (R2_ratio = 6.5).",
   "grid_mgu": 10000,
   "params": {
     "Lp": "2u",
     "Lr": "3.68u",
     "N": "8",
-    "R2_ratio": "10",
+    "R2_ratio": "6.5",
     "R3_ratio": "4.5",
     "VDD": "1.2",
     "Wp": "4u",
     "Wr": "0.5u"
   },
   "instances": [
+    {
+      "refdes": "#GND1",
+      "symbol": "analog_basic:gnd",
+      "origin": {
+        "x": -260000,
+        "y": -10000
+      },
+      "transform": "R0",
+      "pin_nets": {
+        "GND": "0"
+      }
+    },
     {
       "refdes": "A1",
       "symbol": "analog_basic:opamp",
@@ -24,7 +36,7 @@
       },
       "transform": "R270",
       "params": {
-        "a0": "100k"
+        "a0": "1meg"
       },
       "pin_nets": {
         "INN": "va",
@@ -106,6 +118,7 @@
       },
       "pin_nets": {
         "B": "va",
+        "BN": "vss",
         "C": "va",
         "E": "vss"
       }
@@ -119,11 +132,12 @@
       },
       "transform": "R0",
       "params": {
-        "Nx": "1",
-        "m": "N"
+        "Nx": "N",
+        "m": "1"
       },
       "pin_nets": {
         "B": "vx",
+        "BN": "vss",
         "C": "vx",
         "E": "vss"
       }
@@ -141,6 +155,7 @@
         "w": "Wr"
       },
       "pin_nets": {
+        "BN": "vss",
         "N": "vx",
         "P": "vb"
       }
@@ -158,6 +173,7 @@
         "w": "Wr"
       },
       "pin_nets": {
+        "BN": "vss",
         "N": "vss",
         "P": "va"
       }
@@ -175,6 +191,7 @@
         "w": "Wr"
       },
       "pin_nets": {
+        "BN": "vss",
         "N": "vss",
         "P": "vb"
       }
@@ -192,6 +209,7 @@
         "w": "Wr"
       },
       "pin_nets": {
+        "BN": "vss",
         "N": "vss",
         "P": "vref"
       }
@@ -211,9 +229,37 @@
         "N": "vss",
         "P": "vdd"
       }
+    },
+    {
+      "refdes": "V_SS",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -260000,
+        "y": 20000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "0"
+      },
+      "pin_nets": {
+        "N": "0",
+        "P": "vss"
+      }
     }
   ],
   "wires": [
+    {
+      "p0": {
+        "x": -260000,
+        "y": -10000
+      },
+      "p1": {
+        "x": -260000,
+        "y": 0
+      },
+      "net_hint": "0",
+      "bus_width": 1
+    },
     {
       "p0": {
         "x": -150000,
@@ -753,6 +799,15 @@
     {
       "name": "vss",
       "pos": {
+        "x": -260000,
+        "y": 40000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
         "x": -220000,
         "y": 0
       },
@@ -762,7 +817,25 @@
     {
       "name": "vss",
       "pos": {
+        "x": -160000,
+        "y": -20000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
         "x": -150000,
+        "y": -40000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": -100000,
         "y": -40000
       },
       "kind": "ground",
@@ -780,6 +853,24 @@
     {
       "name": "vss",
       "pos": {
+        "x": 20000,
+        "y": -80000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 30000,
+        "y": 0
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
         "x": 40000,
         "y": -80000
       },
@@ -789,8 +880,26 @@
     {
       "name": "vss",
       "pos": {
+        "x": 70000,
+        "y": 10000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
         "x": 80000,
         "y": -10000
+      },
+      "kind": "ground",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
+        "x": 130000,
+        "y": 0
       },
       "kind": "ground",
       "bus_width": 1
@@ -853,7 +962,9 @@
         "nodeset": {
           "va": "0.75",
           "vb": "0.75",
-          "vg": "0.5"
+          "vg": "0.5",
+          "vref": "0.57",
+          "vx": "0.7"
         }
       }
     }
@@ -865,7 +976,7 @@
         "x": -220000,
         "y": -100000
       },
-      "text": "Start-up circuit omitted; OP seeds va/vb/vg via nodeset",
+      "text": "Start-up circuit omitted; OP/DC sweeps seeded via nodeset",
       "style": "note"
     },
     {
@@ -874,7 +985,7 @@
         "x": -220000,
         "y": -120000
       },
-      "text": "Illustrative sizing - not yet simulator-verified",
+      "text": "RustSpice tt: vref 0.737 V @ 27 C, 2.9 mV over -40..125 C",
       "style": "note"
     },
     {

@@ -24,6 +24,7 @@
 pub mod analog_basic;
 mod art;
 pub mod loader;
+pub mod mixed;
 pub mod pdks;
 pub mod rf_ems;
 

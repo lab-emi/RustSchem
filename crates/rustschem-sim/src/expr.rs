@@ -17,7 +17,7 @@
 #![deny(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::f64::consts::{E, PI, TAU};
+use std::f64::consts::{E, LOG10_2, PI, TAU};
 
 use num_complex::Complex64;
 use rustschem_core::{SchemError, SchemResult};
@@ -125,6 +125,7 @@ pub fn builtin_function_names() -> &'static [&'static str] {
         "phase",
         "phase_deg",
         "unwrap",
+        "db",
         "db20",
         "db10",
         "conj",
@@ -144,8 +145,16 @@ pub fn builtin_function_names() -> &'static [&'static str] {
         "mean",
         "min",
         "max",
+        "pp",
+        "pk2pk",
+        "freq",
+        "period",
         "at_x",
         "cross",
+        "rising",
+        "falling",
+        "edge_time",
+        "sample",
         "rise_time",
         "fall_time",
         "delay",
@@ -153,8 +162,10 @@ pub fn builtin_function_names() -> &'static [&'static str] {
         "ugbw",
         "pm",
         "gm_margin",
+        "gm",
         "fft",
         "thd_db",
+        "thd",
         "snr_db",
         "sfdr_db",
         "enob",
@@ -534,10 +545,36 @@ impl<'a> Parser<'a> {
         if let Some(v) = self.lookup(&format!("{id}({node})"))? {
             return Ok(v);
         }
-        if id == "i"
-            && let Some(v) = self.lookup(&format!("{node}#branch"))?
+        // The v2 partition uses an injective SPICE encoding for arbitrary net names.
+        if id == "v"
+            && self.ctx.dataset.mixed.is_some()
+            && let Some(v) =
+                self.lookup(&format!("v({})", rustschem_core::v2::escape_spice(node)))?
         {
             return Ok(v);
+        }
+        if id == "i" {
+            if let Some(v) = self.lookup(&format!("{node}#branch"))? {
+                return Ok(v);
+            }
+            if let Some((device, pin)) = node.rsplit_once('.') {
+                let negative = match pin.to_ascii_lowercase().as_str() {
+                    "n" | "neg" | "-" | "2" | "b" => Some(true),
+                    "p" | "pos" | "+" | "1" | "a" => Some(false),
+                    _ => None,
+                };
+                if let Some(negative) = negative {
+                    for alias in [format!("i({device})"), format!("{device}#branch")] {
+                        if let Some(v) = self.lookup(&alias)? {
+                            return if negative {
+                                elementwise(std::slice::from_ref(&v), v.complex(), |z| -z[0])
+                            } else {
+                                Ok(v)
+                            };
+                        }
+                    }
+                }
+            }
         }
         self.lookup(node)?
             .ok_or_else(|| invalid("missing voltage/current trace"))
@@ -673,7 +710,88 @@ impl<'a> Parser<'a> {
         Value::VecComplex { x: x.clone(), y }.checked()
     }
 
+    /// edge_time(signal, n) counts both polarities starting at zero.
+    /// edge_time(rising(signal), n) restricts the count to one polarity.
+    fn event_call(&mut self, id: &str, depth: usize) -> ResultValue {
+        let polarity = match id {
+            "rising" => Some(true),
+            "falling" => Some(false),
+            _ => None,
+        };
+        let input = self.rest.trim_start();
+        let name = input.split([',', ')']).next().unwrap_or_default().trim();
+        let times = if let Some(trace) = self
+            .ctx
+            .dataset
+            .mixed
+            .as_ref()
+            .and_then(|m| m.digital_signals.get(name))
+        {
+            if trace.width != 1 {
+                return Err(invalid("edge detection requires a single bit"));
+            }
+            self.vector(trace.transitions.len())?;
+            self.rest = &input[name.len()..];
+            trace.edges(polarity)
+        } else {
+            let nested = id == "edge_time"
+                && input.split_once('(').is_some_and(|(f, _)| {
+                    matches!(f.trim().to_ascii_lowercase().as_str(), "rising" | "falling")
+                });
+            let v = self.parse(0, depth + 1)?;
+            let (x, y) = v.real_trace()?;
+            if nested {
+                y.to_vec()
+            } else {
+                increasing(x)?;
+                let (lo, hi) = levels(y);
+                let mid = lo.midpoint(hi);
+                y.windows(2)
+                    .enumerate()
+                    .filter_map(|(i, p)| {
+                        let up = p[0] < mid && p[1] >= mid;
+                        let down = p[0] > mid && p[1] <= mid;
+                        ((up || down) && polarity.is_none_or(|r| r == up))
+                            .then(|| x[i] + (x[i + 1] - x[i]) * (mid - p[0]) / (p[1] - p[0]))
+                    })
+                    .collect()
+            }
+        };
+        let value = if id == "edge_time" {
+            if !self.eat(b',') {
+                return Err(invalid("edge_time requires a zero-based edge index"));
+            }
+            let i = integer(&self.parse(0, depth + 1)?, 0)?;
+            Value::ScalarReal(
+                *times
+                    .get(i)
+                    .ok_or_else(|| invalid("edge index outside trace"))?,
+            )
+        } else {
+            if times.is_empty() {
+                return Err(invalid("no matching edges"));
+            }
+            Value::VecReal {
+                x: times.clone(),
+                y: times,
+            }
+        };
+        if !self.eat(b')') {
+            return Err(invalid("expected end of edge function"));
+        }
+        Ok(value)
+    }
+
     fn call(&mut self, id: &str, depth: usize) -> ResultValue {
+        if matches!(id, "rising" | "falling" | "edge_time") {
+            return self.event_call(id, depth);
+        }
+        let id = match id {
+            "thd" => "thd_db",
+            "gm" => "gm_margin",
+            "pk2pk" => "pp",
+            other => other,
+        };
         let mut args = Vec::new();
         let mut window = WindowKind::Rect;
         if !self.eat(b')') {
@@ -726,6 +844,20 @@ impl<'a> Parser<'a> {
         let args = args.as_slice();
         self.charge(1 + args.iter().map(Value::len).max().unwrap_or(0) / 4096)?;
         match (id, args) {
+            ("sample", [signal, events]) => {
+                let (axis, _) = signal.real_trace()?;
+                increasing(axis)?;
+                let times = match events {
+                    Value::ScalarReal(t) => vec![*t],
+                    Value::VecReal { y, .. } => y.clone(),
+                    _ => return Err(invalid("sample expects real event times")),
+                };
+                let y = times
+                    .iter()
+                    .map(|t| interpolate(signal, axis, *t).map(|z| z.re))
+                    .collect::<SchemResult<_>>()?;
+                Ok(Value::VecReal { x: times, y })
+            }
             ("pow", [_, _]) => arithmetic(b'^', args),
             ("atan2", [a, b]) if !a.complex() && !b.complex() => {
                 elementwise(args, false, |z| z[0].re.atan2(z[1].re).into())
@@ -746,6 +878,28 @@ impl<'a> Parser<'a> {
             }
             ("deriv" | "integ" | "rms" | "avg" | "mean" | "min" | "max" | "at_x", _) => {
                 calculus(id, args)
+            }
+            ("pp", [v]) => {
+                let (lo, hi) = match v {
+                    Value::VecReal { y, .. } => levels(y),
+                    Value::VecComplex { y, .. } => y
+                        .iter()
+                        .map(|z| z.norm())
+                        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), m| {
+                            (lo.min(m), hi.max(m))
+                        }),
+                    _ => return Err(invalid("pp requires a trace")),
+                };
+                Ok(Value::ScalarReal(hi - lo))
+            }
+            ("freq" | "period", [v]) => {
+                let (x, y) = v.real_trace()?;
+                let period = oscillation_period(x, y)?;
+                Ok(Value::ScalarReal(if id == "freq" {
+                    period.recip()
+                } else {
+                    period
+                }))
             }
             ("cross" | "rise_time" | "fall_time" | "delay", _) => timing(id, args),
             ("bw3db" | "ugbw" | "pm" | "gm_margin", [h]) => frequency_measurement(id, h),
@@ -819,7 +973,9 @@ fn unary(id: &str, args: &[Value]) -> ResultValue {
         "mag" | "abs" => (false, |z| z.norm().into()),
         "phase" => (false, |z| z.arg().into()),
         "phase_deg" => (false, |z| z.arg().to_degrees().into()),
-        "db20" => (false, |z| (20. * z.norm().log10()).into()),
+        // `db` is the conventional voltage-ratio spelling used in SPICE
+        // `.meas` decks and is an exact alias of `db20`.
+        "db" | "db20" => (false, |z| (20. * z.norm().log10()).into()),
         "db10" => (false, |z| (10. * z.norm().log10()).into()),
         "conj" => (true, |z| z.conj()),
         "sqrt" => (true, C::sqrt),
@@ -981,6 +1137,35 @@ fn levels(y: &[f64]) -> (f64, f64) {
         .fold((y[0], y[0]), |(lo, hi), &v| (lo.min(v), hi.max(v)))
 }
 
+// Skip startup by elapsed time, not sample count: adaptive transient sweeps
+// can have many more samples near an initial condition than in steady state.
+fn oscillation_period(x: &[f64], y: &[f64]) -> SchemResult<f64> {
+    increasing(x)?;
+    let start = 0.6 * x[0] + 0.4 * x[x.len() - 1];
+    let first = x.partition_point(|&t| t < start).min(y.len() - 1);
+    let (lo, hi) = levels(&y[first..]);
+    let midpoint = lo.midpoint(hi);
+    let mut from = first.max(1);
+    let mut first_time = None;
+    let mut last_time = 0.;
+    let mut count = 0;
+    while let Ok(pos) = crossing(y, midpoint, 1, 1, from) {
+        from = pos.0 + 1;
+        let time = lerp(x, pos);
+        if time >= start {
+            first_time.get_or_insert(time);
+            last_time = time;
+            count += 1;
+        }
+    }
+    if count < 2 {
+        return Err(invalid(
+            "freq/period requires at least two rising crossings in steady state",
+        ));
+    }
+    Ok((last_time - first_time.unwrap()) / f64::from(count - 1))
+}
+
 fn timing(id: &str, args: &[Value]) -> ResultValue {
     let (x, y) = args
         .first()
@@ -1075,8 +1260,10 @@ fn frequency_measurement(id: &str, h: &Value) -> ResultValue {
         };
         return Ok(Value::ScalarReal(-lerp(&db, pos)));
     }
+    // The "-3 dB" bandwidth is the exact half-power point, |H(0)| / sqrt(2),
+    // i.e. -10 log10(2) = -3.0103 dB, matching `plot --kind bode`.
     let (threshold, edge) = if id == "bw3db" {
-        (db[0] - 3., -1)
+        (db[0] - 10. * LOG10_2, -1)
     } else {
         (0., 0)
     };
@@ -1100,8 +1287,21 @@ fn frequency_measurement(id: &str, h: &Value) -> ResultValue {
     Ok(Value::ScalarReal(if id == "pm" {
         180. + lerp(&phase(), pos).to_degrees()
     } else {
-        lerp(x, pos)
+        log_frequency(x, pos)
     }))
+}
+
+// Interpolate a crossing frequency geometrically between positive samples,
+// exactly as the Bode plot metrics do, so `measure` and `plot` agree.
+fn log_frequency(x: &[f64], (i, t): (usize, f64)) -> f64 {
+    let (lo, hi) = (x[i - 1], x[i]);
+    if t == 0. {
+        lo
+    } else if lo > 0. && hi > 0. {
+        (lo.ln() + (hi.ln() - lo.ln()) * t).exp()
+    } else {
+        lerp(x, (i, t))
+    }
 }
 
 // Symmetric windows on the original samples, before zero padding. Normalize

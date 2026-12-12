@@ -61,7 +61,8 @@ fn cold_start_latency_under_80ms() {
         );
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("inspect JSON");
         assert_eq!(v["schema"], "rusteda.v1");
-        assert_eq!(v["payload"]["instance_count"], 11);
+        // 11 devices plus the V_SS reference source and its ground symbol.
+        assert_eq!(v["payload"]["instance_count"], 13);
     }
     let (version, inspect) = (median(version_ms.clone()), median(inspect_ms.clone()));
     eprintln!(

@@ -2,7 +2,7 @@
   "schema": "rustschem.sheet.v1",
   "name": "folded_cascode_ota",
   "pdk": "ihp-sg13g2",
-  "description": "IHP SG13G2 single-ended folded-cascode OTA: NMOS input pair M1/M2 with tail M0, PMOS current sources M3/M4, PMOS cascodes M5/M6, NMOS cascode current-mirror load M7-M10, bias mirror I_bias -> M11 (vbn) -> M13 -> M12 (vbp1), cascode biases vbp2/vbn2 from testbench sources, load C_L. Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "description": "IHP SG13G2 single-ended folded-cascode OTA: NMOS input pair M1/M2 with tail M0, PMOS current sources M3/M4, PMOS cascodes M5/M6, NMOS cascode current-mirror load M7-M10, bias mirror I_bias -> M11 (vbn) -> M13 -> M12 (vbp1), cascode biases vbp2/vbn2 from testbench sources, load C_L. A 0 V source V_SS ties the vss rail to simulator reference node 0 (analog_basic:gnd). Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative. RustSpice + IHP SG13G2 tt models (open loop): vout(OP) = 0.35 V, A0 = 40.4 dB, UGBW = 22.5 MHz, PM = 86 deg.",
   "grid_mgu": 10000,
   "params": {
     "CL": "1p",
@@ -22,6 +22,18 @@
     "Wtail": "4u"
   },
   "instances": [
+    {
+      "refdes": "#GND1",
+      "symbol": "analog_basic:gnd",
+      "origin": {
+        "x": -180000,
+        "y": -150000
+      },
+      "transform": "R0",
+      "pin_nets": {
+        "GND": "0"
+      }
+    },
     {
       "refdes": "C_L",
       "symbol": "analog_basic:cap",
@@ -419,6 +431,22 @@
         "N": "vss",
         "P": "vinp"
       }
+    },
+    {
+      "refdes": "V_SS",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -180000,
+        "y": -120000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "0"
+      },
+      "pin_nets": {
+        "N": "0",
+        "P": "vss"
+      }
     }
   ],
   "wires": [
@@ -540,6 +568,18 @@
         "y": 120000
       },
       "net_hint": "vbp1",
+      "bus_width": 1
+    },
+    {
+      "p0": {
+        "x": -180000,
+        "y": -150000
+      },
+      "p1": {
+        "x": -180000,
+        "y": -140000
+      },
+      "net_hint": "0",
       "bus_width": 1
     },
     {
@@ -1237,6 +1277,15 @@
     {
       "name": "vss",
       "pos": {
+        "x": -180000,
+        "y": -100000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
         "x": -140000,
         "y": -140000
       },
@@ -1449,7 +1498,7 @@
         "x": -310000,
         "y": -170000
       },
-      "text": "Illustrative sizing - not yet simulator-verified",
+      "text": "RustSpice tt (open loop): A0 40.4 dB, UGBW 22.5 MHz, PM 86 deg",
       "style": "note"
     },
     {

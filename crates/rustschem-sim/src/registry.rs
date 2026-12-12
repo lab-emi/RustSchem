@@ -37,6 +37,25 @@ pub enum SimulatorKind {
     Mixed,
 }
 
+impl SimulatorKind {
+    /// Human-facing role of the backend: what `rustschem` can actually use it for.
+    #[must_use]
+    pub const fn role(self) -> &'static str {
+        match self {
+            Self::Circuit => "analog-sim",
+            Self::Em => "em-only",
+            Self::Digital => "digital-verilog",
+            Self::Mixed => "mixed-signal",
+        }
+    }
+
+    /// Whether `rustschem sim --backend <name>` can run the sheet's analog analyses on it.
+    #[must_use]
+    pub const fn runs_analog_sim(self) -> bool {
+        matches!(self, Self::Circuit | Self::Mixed)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvocationSpec {
@@ -156,17 +175,40 @@ pub fn resolve_simulator_executable(manifest: &SimulatorManifest) -> Option<(Pat
     }
 
     if let Some(rel) = &manifest.work_target_rel {
-        if let Ok(cwd) = env::current_dir() {
-            for ancestor in cwd.ancestors().take(5) {
-                let candidate = ancestor.join(rel);
-                if candidate.is_file() {
-                    return Some((candidate, "workspace:.work/target".to_owned()));
-                }
-            }
+        if let Some(found) = find_in_workspace_ancestors(rel) {
+            return Some(found);
         }
     }
 
     find_in_path(&manifest.executable).map(|p| (p, "PATH".to_owned()))
+}
+
+/// Look for a companion binary under `<ancestor>/<rel>` (e.g. `.work/target/RustSpice/release/rustspice`),
+/// first walking up from the current directory, then from the running `rustschem` executable, so a
+/// workspace build is found even when `rustschem` is launched from an unrelated directory.
+fn find_in_workspace_ancestors(rel: &str) -> Option<(PathBuf, String)> {
+    let starts = [
+        (env::current_dir().ok(), "workspace:.work/target"),
+        (
+            env::current_exe()
+                .ok()
+                .map(|p| p.canonicalize().unwrap_or(p))
+                .and_then(|p| p.parent().map(Path::to_path_buf)),
+            "exe:.work/target",
+        ),
+    ];
+    for (start, via) in starts {
+        let Some(start) = start else { continue };
+        // `<root>/.work/target/<Module>/release/<bin>` sits 4 levels below the workspace root,
+        // and the CWD may be a few levels inside it: bound the walk instead of scanning to `/`.
+        for ancestor in start.ancestors().take(8) {
+            let candidate = ancestor.join(rel);
+            if candidate.is_file() {
+                return Some((candidate, via.to_owned()));
+            }
+        }
+    }
+    None
 }
 
 fn find_in_path(exe: &str) -> Option<PathBuf> {

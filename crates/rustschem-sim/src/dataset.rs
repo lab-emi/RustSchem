@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
+use crate::rustspice::SpAnalysisJson;
 use num_complex::Complex64;
 use rustschem_core::{ResourceLimits, SchemError, SchemResult};
 use serde::{Deserialize, Serialize};
@@ -117,9 +118,42 @@ pub struct SimDataset {
     pub plots: Vec<PlotBlock>,
     pub touchstone: Option<TouchstoneNetwork>,
     pub metadata: BTreeMap<String, String>,
+    pub mixed: Option<std::sync::Arc<crate::MixedSignals>>,
 }
 
 impl SimDataset {
+    /// Load a simulator raw file, Touchstone network, CSV table or RustSpice SP JSON.
+    pub fn load_path(path: &Path, limits: &ResourceLimits) -> SchemResult<Self> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "json"
+                if matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("mixed_dataset.json" | "run.json")
+                ) =>
+            {
+                Ok(crate::MixedDataset::load_path(path, limits)?.analog)
+            }
+            "json" => parse_sp_json_file(path, limits),
+            "csv" => {
+                let mut text = String::new();
+                open_file(path, limits)?
+                    .read_to_string(&mut text)
+                    .map_err(|e| SchemError::Io(format!("{}: {e}", path.display())))?;
+                parse_csv_str(&text, limits)
+            }
+            e if e.len() >= 3 && e.starts_with('s') && e.ends_with('p') => Ok(Self {
+                touchstone: Some(parse_touchstone_file(path, limits)?),
+                ..Self::default()
+            }),
+            _ => parse_raw_file(path, limits),
+        }
+    }
+
     #[must_use]
     pub fn first_plot(&self) -> Option<&PlotBlock> {
         self.plots.first()
@@ -132,6 +166,105 @@ impl SimDataset {
             .iter()
             .find(|p| p.plot_name.to_ascii_lowercase().contains(&low))
     }
+}
+
+/// Read and validate RustSpice's row-major S matrices before allocating traces.
+pub(crate) fn read_sp_json(path: &Path, limits: &ResourceLimits) -> SchemResult<SpAnalysisJson> {
+    let sp: SpAnalysisJson = serde_json::from_reader(open_file(path, limits)?)
+        .map_err(|e| SchemError::InvalidJson(format!("{}: {e}", path.display())))?;
+    limits.check_usize("SP ports", sp.num_ports, limits.max_ports.min(MAX_PORTS))?;
+    limits.check_usize("SP points", sp.frequencies.len(), limits.max_sim_points)?;
+    limits.check_usize("SP plots", 1, limits.max_analyses)?;
+    if sp.num_ports == 0
+        || sp.frequencies.is_empty()
+        || sp.s_matrices.len() != sp.frequencies.len()
+        || sp
+            .s_matrices
+            .iter()
+            .any(|m| m.len() != sp.num_ports * sp.num_ports)
+    {
+        return Err(invalid(
+            "empty or inconsistent RustSpice S-parameter matrix dimensions",
+        ));
+    }
+    Ok(sp)
+}
+
+/// Convert a RustSpice SP analysis into the same plot representation as raw files.
+#[must_use]
+pub fn sp_json_to_plot(sp: &SpAnalysisJson) -> PlotBlock {
+    let mut variables = vec![TraceVariable {
+        name: "frequency".into(),
+        unit: "Hz".into(),
+        kind: TraceKind::Frequency,
+        values: TraceVector::Real(sp.frequencies.clone()),
+    }];
+    let n = sp.num_ports;
+    if (1..=MAX_PORTS).contains(&n)
+        && sp.s_matrices.len() == sp.frequencies.len()
+        && sp.s_matrices.iter().all(|m| m.len() == n * n)
+    {
+        for index in 0..n * n {
+            let (r, c) = (index / n + 1, index % n + 1);
+            let name = if r < 10 && c < 10 {
+                format!("s{r}{c}")
+            } else {
+                format!("s({r},{c})")
+            };
+            variables.push(TraceVariable {
+                name,
+                unit: "s-param".into(),
+                kind: TraceKind::SParam,
+                values: TraceVector::Complex(
+                    sp.s_matrices
+                        .iter()
+                        .map(|m| Complex64::new(m[index].0, m[index].1))
+                        .collect(),
+                ),
+            });
+        }
+    }
+    for (name, values) in [
+        ("rollett_k", &sp.rollett_k),
+        ("nf_db", &sp.nf_db),
+        ("nf_min_db", &sp.nf_min_db),
+        ("mag_msg_db", &sp.mag_msg_db),
+    ] {
+        if !values.is_empty() && values.len() == sp.frequencies.len() {
+            variables.push(TraceVariable {
+                name: name.into(),
+                unit: if name.ends_with("_db") {
+                    "dB"
+                } else {
+                    "dimensionless"
+                }
+                .into(),
+                kind: if name.starts_with("nf_") {
+                    TraceKind::Noise
+                } else {
+                    TraceKind::Scalar
+                },
+                values: TraceVector::Real(values.clone()),
+            });
+        }
+    }
+    PlotBlock {
+        title: "RustSpice".into(),
+        plot_name: "S-Parameter Analysis".into(),
+        is_complex: true,
+        num_points: sp.frequencies.len(),
+        x_name: Some("frequency".into()),
+        variables,
+    }
+}
+
+/// Parse a standalone RustSpice `.sp.json` result.
+pub fn parse_sp_json_file(path: &Path, limits: &ResourceLimits) -> SchemResult<SimDataset> {
+    let sp = read_sp_json(path, limits)?;
+    Ok(SimDataset {
+        plots: vec![sp_json_to_plot(&sp)],
+        ..Default::default()
+    })
 }
 
 /// Parsed Touchstone v1.1 / v2.0 N-port S-parameter network.

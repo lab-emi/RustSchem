@@ -529,6 +529,7 @@ fn all_seven_plot_modes_export_svg_pdf_and_png_across_themes() {
                 );
             }
             match spec.kind {
+                PlotKind::Mixed => assert!(svg.contains("plot-logic-0")),
                 PlotKind::Waveform => {
                     assert!(svg.contains("plot-axes-1") && svg.contains("plot-cursors-1"));
                     assert_eq!(summary.cursors.len(), 3);

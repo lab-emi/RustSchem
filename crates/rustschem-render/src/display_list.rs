@@ -500,6 +500,8 @@ pub fn build_display_list(
     let mut triangles = Vec::new();
     let mut texts = Vec::new();
     let mut placement = crate::placement::Placement::default();
+    let mut device_badges: Vec<DeviceBadgeReq> = Vec::new();
+    let mut device_bodies: Vec<RectI64> = Vec::new();
     let mut unknown_symbols = Vec::new();
     let mut bounds: Option<RectI64> = None;
 
@@ -639,6 +641,7 @@ pub fn build_display_list(
                     );
                 }
 
+                let art_texts = texts.len();
                 for prim in &var.primitives {
                     emit_symbol_primitive(
                         prim,
@@ -654,8 +657,16 @@ pub fn build_display_list(
 
                 // EM-backed badge & status dot for EM devices.
                 if inst.em_block.is_some() {
+                    // Keep the badge clear of the symbol's own pin-index text
+                    // (`P1`/`P2`), whose corner moves with rotation.
+                    let avoid: Vec<RectI64> = texts[art_texts..]
+                        .iter()
+                        .map(crate::placement::text_bounds)
+                        .collect();
                     emit_em_badge(
                         world_bbox,
+                        inst.transform.is_mirrored(),
+                        &avoid,
                         opts.overlays.em_cache_hits.get(&inst.refdes).copied(),
                         theme,
                         &mut capsules,
@@ -683,47 +694,48 @@ pub fn build_display_list(
                 // Instance refdes & compact parameter label (always upright, never inverted).
                 placement.bodies.push(world_bbox);
                 let first = texts.len();
-                emit_instance_labels(inst, &sym.params, world_bbox, theme, opts, &mut texts)?;
-                if inst.label_offset.is_none() {
+                // Virtual connectivity symbols (`#GND`, `#PWR`, `#LBL`, `#PORT`, ...) are
+                // not parts: their glyph already says what they are, so no refdes text.
+                let virtual_symbol = sym.refdes_prefix.starts_with('#');
+                emit_instance_labels(
+                    inst,
+                    &sym.params,
+                    virtual_symbol,
+                    world_bbox,
+                    theme,
+                    opts,
+                    &mut texts,
+                )?;
+                if inst.label_offset.is_none() && texts.len() > first {
                     placement.devices.push((first..texts.len(), world_bbox));
                 }
 
-                // Device OP / Adjoint overlay badges.
+                // Device OP / Adjoint overlay badges: collected here, placed after every body is
+                // known (orientation-aware + de-overlapped), see `place_device_badges`.
+                let faces_left = device_faces_left(inst.transform);
                 if let Some(op_badge) = opts.overlays.device_ops.get(&inst.refdes) {
-                    let badge_color = if op_badge.warning {
-                        theme.status_warn
-                    } else {
-                        theme.accent_teal
-                    };
-                    let bx = world_bbox.max_x as f64 + 3_500.0;
-                    let by = world_bbox.min_y as f64 - 2_000.0;
-                    emit_pill_badge(
-                        [bx, by],
-                        &op_badge.summary,
-                        theme.badge_pt,
-                        badge_color,
-                        theme.canvas_paper,
-                        &mut capsules,
-                        &mut triangles,
-                        &mut texts,
-                        &mut bounds,
-                    );
+                    device_badges.push(DeviceBadgeReq {
+                        text: op_badge.summary.clone(),
+                        accent: if op_badge.warning {
+                            theme.status_warn
+                        } else {
+                            theme.accent_teal
+                        },
+                        body: world_bbox,
+                        faces_left,
+                        adjoint: false,
+                    });
                 }
                 if let Some(adj_text) = opts.overlays.adjoint_badges.get(&inst.refdes) {
-                    let bx = world_bbox.max_x as f64 + 3_500.0;
-                    let by = world_bbox.max_y as f64 + 4_500.0;
-                    emit_pill_badge(
-                        [bx, by],
-                        adj_text,
-                        theme.badge_pt,
-                        theme.accent_copper,
-                        theme.canvas_paper,
-                        &mut capsules,
-                        &mut triangles,
-                        &mut texts,
-                        &mut bounds,
-                    );
+                    device_badges.push(DeviceBadgeReq {
+                        text: adj_text.clone(),
+                        accent: theme.accent_copper,
+                        body: world_bbox,
+                        faces_left,
+                        adjoint: true,
+                    });
                 }
+                device_bodies.push(world_bbox);
             }
         } else {
             // Never silently drop unknown symbols: record diagnostic + draw explicit error box.
@@ -751,6 +763,21 @@ pub fn build_display_list(
                 layer: LayerGroup::Labels,
             });
         }
+    }
+
+    // 3b. Device OP / Adjoint badges, placed together so no two ever collide.
+    for (req, [bx, by]) in place_device_badges(&device_badges, &device_bodies, theme.badge_pt) {
+        emit_pill_badge(
+            [bx, by],
+            &req.text,
+            theme.badge_pt,
+            req.accent,
+            theme.canvas_paper,
+            &mut capsules,
+            &mut triangles,
+            &mut texts,
+            &mut bounds,
+        );
     }
 
     // 4. Net labels (including Razavi supply bars & ground symbols).
@@ -945,7 +972,9 @@ pub fn build_display_list(
 
     // 7. ERC error/warning overlay badges.
     for marker in &opts.overlays.erc_markers {
-        let color = if marker.is_error {
+        let color = if marker.is_error && marker.code.starts_with("LVS_") {
+            Rgba8::rgb(0xB4, 0x23, 0x18)
+        } else if marker.is_error {
             theme.status_error
         } else {
             theme.status_warn
@@ -1275,9 +1304,169 @@ fn emit_arc_capsules(
     }
 }
 
+/// One OP / Adjoint device badge awaiting placement.
+#[derive(Debug, Clone)]
+struct DeviceBadgeReq {
+    text: String,
+    accent: Rgba8,
+    body: RectI64,
+    /// The symbol's local `+x` points left in the world (`MY`, `R180`, ...): its badge goes on
+    /// the left, away from a mirrored partner such as `M3` facing `M4`.
+    faces_left: bool,
+    adjoint: bool,
+}
+
+/// Padding (`mgu`) kept between any two device badges (≈ 2-4 px at working zoom).
+pub const DEVICE_BADGE_PAD_MGU: f64 = 1_500.0;
+/// Gap (`mgu`) between a device body and its badge.
+const DEVICE_BADGE_GAP_MGU: f64 = 3_500.0;
+
+/// `true` when `transform` maps the symbol's local `+x` axis to world `-x` (or, for quarter
+/// turns, when it mirrors), i.e. the device body faces left.
+fn device_faces_left(transform: TransformD4) -> bool {
+    let m = transform.matrix();
+    m[0][0] < 0 || (m[0][0] == 0 && transform.is_mirrored())
+}
+
+/// Pill rectangle `[x0, y0, x1, y1]` of a badge anchored at `[x0, center_y]`.
+fn pill_rect(anchor: [f64; 2], text: &str, size_pt: f64) -> [f64; 4] {
+    let tw = measure_math_run_mgu(&MathTextRun::plain(text), size_pt);
+    let half_h = size_pt * 720.0;
+    [
+        anchor[0],
+        anchor[1] - half_h,
+        anchor[0] + tw + 2.0 * 2_400.0,
+        anchor[1] + half_h,
+    ]
+}
+
+fn rects_overlap(a: [f64; 4], b: [f64; 4], pad: f64) -> bool {
+    a[0] < b[2] + pad && b[0] < a[2] + pad && a[1] < b[3] + pad && b[1] < a[3] + pad
+}
+
+/// Orientation-aware placement of OP / Adjoint device badges followed by a deterministic
+/// greedy de-overlap: badges are visited in refdes order (OP before Adjoint) and each takes the
+/// nearest free offset (outward first, then vertical) that keeps [`DEVICE_BADGE_PAD_MGU`] from
+/// every badge placed before it and, when possible, from every device body. Returns the pill
+/// anchors (left edge, vertical middle).
+fn place_device_badges<'a>(
+    reqs: &'a [DeviceBadgeReq],
+    bodies: &[RectI64],
+    size_pt: f64,
+) -> Vec<(&'a DeviceBadgeReq, [f64; 2])> {
+    const STEP: f64 = 1_000.0;
+    let body_rects: Vec<[f64; 4]> = bodies
+        .iter()
+        .map(|b| {
+            [
+                b.min_x as f64,
+                b.min_y as f64,
+                b.max_x as f64,
+                b.max_y as f64,
+            ]
+        })
+        .collect();
+    let mut placed: Vec<[f64; 4]> = Vec::with_capacity(reqs.len());
+    let mut out = Vec::with_capacity(reqs.len());
+    for req in reqs {
+        let base = pill_rect([0.0, 0.0], &req.text, size_pt);
+        let width = base[2] - base[0];
+        let half_h = 0.5 * (base[3] - base[1]);
+        let cy = if req.adjoint {
+            req.body.max_y as f64 + 4_500.0
+        } else {
+            req.body.min_y as f64 - 2_000.0
+        };
+        let x0 = if req.faces_left {
+            req.body.min_x as f64 - DEVICE_BADGE_GAP_MGU - width
+        } else {
+            req.body.max_x as f64 + DEVICE_BADGE_GAP_MGU
+        };
+        let side = if req.faces_left { -1.0 } else { 1.0 };
+        let rect_at =
+            |dx: f64, dy: f64| [x0 + dx, cy + dy - half_h, x0 + dx + width, cy + dy + half_h];
+        let free = |r: [f64; 4], avoid_bodies: bool| {
+            !placed
+                .iter()
+                .any(|p| rects_overlap(r, *p, DEVICE_BADGE_PAD_MGU))
+                && (!avoid_bodies || !body_rects.iter().any(|b| rects_overlap(r, *b, 0.0)))
+        };
+        let search = |avoid_bodies: bool| -> Option<(f64, f64)> {
+            for d in 0..=60_i32 {
+                for x in 0..=d.min(24) {
+                    let dx = f64::from(x) * side * STEP;
+                    let dy = f64::from(d - x) * STEP;
+                    for (cx, cy) in [(dx, dy), (dx, -dy)] {
+                        if free(rect_at(cx, cy), avoid_bodies) {
+                            return Some((cx, cy));
+                        }
+                    }
+                }
+            }
+            None
+        };
+        let (dx, dy) = search(true).or_else(|| search(false)).unwrap_or_else(|| {
+            // Dense fallback: stack below every badge placed so far (always free).
+            let floor = placed.iter().map(|p| p[1]).fold(cy - half_h, f64::min);
+            (0.0, floor - DEVICE_BADGE_PAD_MGU - half_h - cy - STEP)
+        });
+        let r = rect_at(dx, dy);
+        placed.push(r);
+        out.push((req, [r[0], cy + dy]));
+    }
+    out
+}
+
+/// Pick the EM badge anchor (left edge, vertical middle of the pill). The status dot
+/// sits `2_400` MGU left of the anchor. Vertical bodies take the side opposite the
+/// refdes, horizontal ones go below or above, and every candidate must miss `avoid`.
+fn em_badge_anchor(
+    world_bbox: RectI64,
+    mirrored: bool,
+    avoid: &[RectI64],
+    theme: &ThemePalette,
+) -> [f64; 2] {
+    const GAP: f64 = 2_500.0;
+    const DOT: f64 = 3_800.0;
+    let width = measure_math_run_mgu(&MathTextRun::plain("EM"), theme.badge_pt) + 2.0 * 2_400.0;
+    let half_h = theme.badge_pt * 720.0;
+    let (min_x, max_x) = (world_bbox.min_x as f64, world_bbox.max_x as f64);
+    let (min_y, max_y) = (world_bbox.min_y as f64, world_bbox.max_y as f64);
+    let (cx, cy) = ((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
+    let left = [min_x - GAP - width, cy];
+    let right = [max_x + GAP + DOT, cy];
+    let below = [cx - width * 0.5, min_y - GAP - half_h];
+    let above = [cx - width * 0.5, max_y + GAP + half_h];
+    let corner = [max_x + GAP, max_y - 2_000.0];
+    let candidates = if world_bbox.height_u128() >= world_bbox.width_u128() {
+        if mirrored {
+            [right, left, corner, below]
+        } else {
+            [left, right, corner, below]
+        }
+    } else {
+        [below, above, corner, right]
+    };
+    let rect = |a: [f64; 2]| RectI64 {
+        min_x: (a[0] - DOT) as i64,
+        max_x: (a[0] + width) as i64,
+        min_y: (a[1] - half_h) as i64,
+        max_y: (a[1] + half_h) as i64,
+    };
+    candidates
+        .into_iter()
+        .find(|&a| {
+            let r = rect(a);
+            !avoid.iter().any(|t| t.intersects(r))
+        })
+        .unwrap_or(corner)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_em_badge(
     world_bbox: RectI64,
+    mirrored: bool,
+    avoid: &[RectI64],
     cache_hit: Option<bool>,
     theme: &ThemePalette,
     capsules: &mut Vec<CapsulePrim>,
@@ -1286,8 +1475,7 @@ fn emit_em_badge(
     texts: &mut Vec<TextPrim>,
     bounds: &mut Option<RectI64>,
 ) {
-    let bx = world_bbox.max_x as f64 + 2_500.0;
-    let by = world_bbox.max_y as f64 - 2_000.0;
+    let [bx, by] = em_badge_anchor(world_bbox, mirrored, avoid, theme);
     emit_pill_badge(
         [bx, by],
         "EM",
@@ -1380,6 +1568,7 @@ fn emit_pill_badge(
 fn emit_instance_labels(
     inst: &InstanceRec,
     param_schemas: &[rustschem_core::ParamSchema],
+    virtual_symbol: bool,
     world_bbox: RectI64,
     theme: &ThemePalette,
     opts: &RenderOptions,
@@ -1406,6 +1595,9 @@ fn emit_instance_labels(
         )
     };
 
+    if virtual_symbol {
+        return Ok(());
+    }
     let ref_run = MathTextRun::parse_identifier(&inst.refdes, theme.italic_refdes_letter);
     texts.push(TextPrim {
         anchor,

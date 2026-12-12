@@ -29,8 +29,52 @@ pub fn rubber_band_move(
     refdes_list: &[String],
     delta_mgu: PointI64,
 ) -> SchemResult<usize> {
+    if delta_mgu == PointI64::ZERO {
+        return Ok(0);
+    }
+    rubber_band_edit(db, symbols, refdes_list, |inst| {
+        inst.origin = inst.origin.checked_add(delta_mgu)?;
+        Ok(())
+    })
+}
+
+/// Re-orient one instance about its origin (rotate / mirror) and reroute just
+/// its incident nets, so wires follow the moved pins instead of tearing off.
+/// Returns `false` (and leaves `db` untouched) when the orientation is unchanged.
+pub fn rubber_band_transform(
+    db: &mut SchematicDb,
+    symbols: &SymbolLibrary,
+    refdes: &str,
+    transform: TransformD4,
+) -> SchemResult<bool> {
+    let current = db
+        .find_instance(refdes)
+        .and_then(|id| db.instances.get(id))
+        .ok_or_else(|| SchemError::NotFound {
+            kind: "instance",
+            name: refdes.into(),
+        })?
+        .transform;
+    if current == transform {
+        return Ok(false);
+    }
+    rubber_band_edit(db, symbols, &[refdes.to_owned()], |inst| {
+        inst.transform = transform;
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+/// Apply `edit` to every listed instance, then reroute the union of their
+/// incident nets on a staged copy; `db` changes only if everything succeeds.
+fn rubber_band_edit(
+    db: &mut SchematicDb,
+    symbols: &SymbolLibrary,
+    refdes_list: &[String],
+    mut edit: impl FnMut(&mut InstanceRec) -> SchemResult<()>,
+) -> SchemResult<usize> {
     let ids: BTreeSet<_> = refdes_list.iter().map(String::as_str).collect();
-    if ids.is_empty() || delta_mgu == PointI64::ZERO {
+    if ids.is_empty() {
         return Ok(0);
     }
     let mut moved = db.clone();
@@ -45,7 +89,7 @@ pub fn rubber_band_move(
         if inst.locked {
             return Err(SchemError::InvalidOp(format!("Instance {name} is locked")));
         }
-        inst.origin = inst.origin.checked_add(delta_mgu)?;
+        edit(inst)?;
     }
     let (pins, _) = resolve_sheet_pins(db, symbols)?;
     let graph = extract_connectivity(db, &pins)?;

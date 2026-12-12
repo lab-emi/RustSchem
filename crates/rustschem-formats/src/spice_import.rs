@@ -317,7 +317,7 @@ impl Deck<'_> {
                 inst.subsheet = Some(def.name.clone());
                 inst
             } else if let Some((id, pins)) = pdk_device(&master)
-                && pins.len() == nets.len()
+                && fits(pins, nets.len())
             {
                 primitive(&call.refdes, id, pins, &nets, call.params)
             } else {
@@ -376,6 +376,15 @@ fn infer_pdk<'a>(sheets: impl IntoIterator<Item = &'a SchematicDb>) -> Option<St
 const MOS: &[&str] = &["D", "G", "S", "B"];
 const BJT: &[&str] = &["C", "B", "E"];
 const PN: &[&str] = &["P", "N"];
+/// IHP foundry models with a trailing substrate terminal `bn` (`npn13G2 c b e bn`,
+/// `rhigh 1 2 bn`, `cap_rfcmim PLUS MINUS bn`). LVS/CDL cards usually omit it.
+const HBT_BN: &[&str] = &["C", "B", "E", "BN"];
+const PN_BN: &[&str] = &["P", "N", "BN"];
+
+/// Whether a card with `count` nodes fits `pins`, allowing an omitted trailing substrate `BN`.
+fn fits(pins: &[&str], count: usize) -> bool {
+    count == pins.len() || (pins.last() == Some(&"BN") && count + 1 == pins.len())
+}
 
 fn pdk_device(model: &str) -> Option<(&'static str, &'static [&'static str])> {
     Some(match model {
@@ -383,11 +392,11 @@ fn pdk_device(model: &str) -> Option<(&'static str, &'static [&'static str])> {
         "sg13_lv_pmos" => ("ihp:sg13_lv_pmos", MOS),
         "sg13_hv_nmos" => ("ihp:sg13_hv_nmos", MOS),
         "sg13_hv_pmos" => ("ihp:sg13_hv_pmos", MOS),
-        "npn13g2" => ("ihp:npn13G2", BJT),
-        "rhigh" => ("ihp:rhigh", PN),
-        "rppd" => ("ihp:rppd", PN),
+        "npn13g2" => ("ihp:npn13G2", HBT_BN),
+        "rhigh" => ("ihp:rhigh", PN_BN),
+        "rppd" => ("ihp:rppd", PN_BN),
         "cap_cmim" | "cmim" => ("ihp:cmim", PN),
-        "cap_rfcmim" | "rfcmim" => ("ihp:rfcmim", PN),
+        "cap_rfcmim" | "rfcmim" => ("ihp:rfcmim", PN_BN),
         "inductor2" => ("ihp:inductor2", PN),
         "inductor3" => ("ihp:inductor3", &["P", "N", "CT"]),
         "sky130_fd_pr__nfet_01v8" | "nfet_01v8" => ("sky130:nfet_01v8", MOS),
@@ -455,7 +464,7 @@ fn device(head: &str, args: &[&str], mut params: Params) -> Option<InstanceRec> 
             let value = rest.first().copied().unwrap_or_default();
             let model = value.to_ascii_lowercase();
             if let Some((id, pins)) = pdk_device(&model) {
-                if count != pins.len() {
+                if !fits(pins, count) {
                     return None;
                 }
                 if let [_, area] = rest

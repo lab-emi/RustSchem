@@ -1,27 +1,28 @@
 # RustSchem
 
-**RustSchem** is the analog/RF schematic engine of the RustEDA suite. It is a clean-room,
+**RustSchem** is the analog/RF and mixed-signal schematic engine of the RustEDA suite. It is a clean-room,
 pure-Rust (`#![deny(unsafe_code)]`), Apache-2.0 tool for engineers and AI agents. It covers:
 
-- schematic capture with a light Paper & Ink theme;
-- connectivity-aware editing and a 12-rule ERC;
+- schematic capture with a light Paper & Ink theme and `schema_version: 2` mixed-signal IR (`elec_rev`, packed vector buses, multi-view `ViewConfig`);
+- connectivity-aware editing and a 12-rule ERC (plus packed-bus width/slice/tap validation);
 - Razavi-style auto-layout;
+- live SystemVerilog RTL import (`rustsys inspect-interface`) and Verilog-A / OpenVAF `.osdi` cached import;
 - publication SVG, PDF and 4K PNG output;
-- native RustSpice simulation, with RustEMS EM co-simulation and a chained adjoint;
-- a scientific plotter;
-- xschem, Qucs-S, SPICE and CDL interoperability.
+- native `RustSpice` simulation, `RustEMS` EM co-simulation with a chained adjoint, and lock-step `rusteda-ams` analog+digital co-simulation;
+- a 7-mode scientific & stacked mixed-signal plotter (analog + digital 4-state `0/1/X/Z` + packed buses);
+- xschem, Qucs-S, SPICE, CDL, direct GDS LVS (`RustLVS`), Flow Status Ribbon, and `rusteda.focus.v1` cross-probing.
 
 The `rustschem` CLI prints one `rusteda.v1` JSON envelope per command, so an agent can run the
 whole loop headlessly. The `winit` + `wgpu` + `egui_dock` workbench gives a person the same
 operations on a Retina canvas.
 
 !!! note "Project status (2026-12-12)"
-    Phases 0–6 are complete, and each one has a gate receipt. Phase 7 is **in progress**. It
-    covers the benchmark campaign, these docs, CI and the two flagship end-to-end scenarios.
-    Every number on this site comes either from the Phase 7 receipt
+    Phases 0–7 and Mixed-Signal v2 are **complete**, each backed by machine-readable receipts and
+    release integration tests. Every Phase 0–7 timing number on this site comes either from
     [`benchmarks/receipt.json`](benchmarks/receipt.json), measured on one quiet Apple M6 host,
-    or from a named test that asserts it. The [goal table](#north-star-goals-verified-status)
-    below shows which source backs each claim and what is still open.
+    or from a named release test (`phase7_flagships.rs`, `ams_flow.rs`, `mixed_native.rs`) that
+    asserts it. The [goal table](#north-star-goals-verified-status) below shows which source backs
+    each claim and what remains partial.
 
 ## Paper & Ink gallery
 
@@ -32,8 +33,9 @@ screenshots, and nothing was redrawn by hand.
 ![IHP SG13G2 differential amplifier rendered in the Paper & Ink light theme](assets/diff_amp_paper_light.png)
 
 *`fixtures/canonical/diff_amp.rschem`, titled "Differential amplifier with current-mirror load
-(IHP SG13G2)" and drawn in the Razavi textbook style. The sheet's own note says its sizing is
-illustrative and not yet simulator-verified.*
+(IHP SG13G2)" and drawn in the Razavi textbook style. Its sizing is illustrative; `rustschem sim`
+runs it on RustSpice with the IHP models (A<sub>0</sub> 24.6 dB, UGBW 97 MHz). The image was
+rendered before the sheet gained its `V_SS` reference source.*
 
 ![28 GHz LNA with RustEMS EM-backed spiral inductors in the Paper & Ink light theme](assets/lna_28ghz_em_paper_light.png)
 
@@ -67,9 +69,9 @@ machine-readable receipts. The table gives each goal's status on 2026-12-12.
 | **G2** Lightweight desktop GUI | 1k devices P50 ≤ 4.0 ms; 25k devices P50 ≤ 8.3 ms at 3024×1964; idle uses `ControlFlow::Wait`; inline ERC < 2 ms; cold start to first interactive frame < 80 ms | **Receipt (Apple M6 Metal, 600 frames):** 1k P50 0.511 ms, 25k P50 1.287 ms. **Test:** `phase2_layout.rs` (`thousand_device_incremental_erc`) asserts incremental ERC on 1,000 devices < 2 ms in release builds; `phase5_workbench_bench.rs` asserts the `ControlFlow::Wait` discipline and that a frame without input never re-arms a redraw | **Partial.** Frame-time gates were re-measured. GUI cold start to first frame and live idle CPU were *not* re-measured in Phase 7; the campaign measures only CLI startup (median 3.34 ms) |
 | **G3** Agent-first CLI and auto-layout | `auto-layout` < 30 ms; CPU render < 40 ms; 12 topologies, each re-netlisted to an equivalent of its input | **Receipt:** `auto-layout` median wall time 8.09 ms (`diff_amp`) and 9.18 ms (`folded_cascode_ota`); 4K PNG 10.30 ms. **Test:** `phase2_cli.rs` (`auto_layout_cross_verifies_twelve_analog_rf_topologies`) and `phase3_netlist_lvs.rs` (`spice_import_auto_layout_cdl_roundtrip_10_circuits`, checked with RustLVS) | **Verified.** The render timing was measured without `--annotate` overlays |
 | **G4** Native RustSpice + RustEMS, and any simulator | Agrees with `ngspice-47`; Tuner < 50 ms; chained EM+SPICE adjoint within ≤ 1e-5 of finite differences; TOML plugins | **Receipt:** maximum normalised difference vs `ngspice-47` is 6.42e-15 (AC) and 2.673e-6 (transient); Tuner P50 7.886 ms (library) and 39.709 ms (full CLI process). **Test:** `phase4_sim_cosim.rs` asserts the chained adjoint is within ≤ 1e-5 of central finite differences, the DC adjoint within 1e-9 of the closed form, and the plugin sandbox's timeout and rejection behaviour | **Verified core.** RustSchem calls `rustems solve` only, never `rustems fit` or `cascade`. The `openems` and `palace` manifests are probe-only. On the tiny RC deck, `ngspice-47` is faster than RustSpice (see [Benchmarks](benchmarks.md#81-vs-ngspice-47-cpu-0-gpu)) |
-| **G5** Plotter and `rustschem-expr` | Bode, Smith, FFT, eye and Monte Carlo plots; 40+ functions within ≤ 1e-9 of a NumPy/SciPy oracle | **Receipt:** 10,000,000-point waveform mipmap built in 13.571 ms, first frame 13.779 ms, zoom 0.1717 ms; Bode −3 dB within 2.41e-5 of analytic. **Test:** `crates/rustschem-sim/tests/phase4_dataset_expr.rs` checks the 50 built-in functions against a Python oracle at 1e-9 | **Verified** |
+| **G5** Plotter and `rustschem-expr` | Bode, Smith, FFT, eye and Monte Carlo plots; 40+ functions within ≤ 1e-9 of a NumPy/SciPy oracle | **Receipt:** 10,000,000-point waveform mipmap built in 13.571 ms, first frame 13.779 ms, zoom 0.1717 ms; Bode −3 dB within 2.41e-5 of analytic. **Test:** `crates/rustschem-sim/tests/phase4_dataset_expr.rs` checks the 51 built-in functions against a Python oracle at 1e-9 | **Verified** |
 | **G6** xschem, Qucs-S, SPICE, CDL and the RustEDA ecosystem | Electrical topology and key parameters match 100%; LVS-clean CDL; `--watch-focus` cross-probing | **Receipt:** for `qucs-s` s26.1.1, the element set (C1, R1, V1, V2) and the R and C values match. **Test:** `phase3_cli_interop.rs` (xschem round-trip, revision-exact, and rejection of hostile TCL); `phase3_netlist_lvs.rs` (`rustlvs_real_binary_cdl_verification`, 0 mismatches); `phase5_workbench_bench.rs` (`watch_focus_poll_detects_changes`) | **Partial.** The Qucs-S importer drops the large-signal `SIN(...)` part of a `Vac` source and warns about it (`V2` becomes `DC 0 AC 1 0`). xschem is not installed on the benchmark host, so there is no black-box xschem comparison |
-| **G7** Two flagship human + agent closed loops | IHP OTA + bandgap; 28 GHz LNA + RustEMS + PCB | Separate Phase 7 workstream (`examples/flagship_*`) | **In progress. Not claimed here** |
+| **G7** Two flagship human + agent closed loops | IHP OTA + bandgap; 28 GHz LNA + RustEMS + PCB | **Test:** `crates/rustschem-cli/tests/phase7_flagships.rs` (`examples/flagship_a_ihp_ota_bandgap` & `examples/flagship_b_28ghz_lna_pcb`). Flagship A runs real IHP SG13G2 PSP103 OP/DC/AC/TRAN/NOISE + 3 adjoint updates (`48.33 dB` DC gain, `26.41 MHz` UGBW, `82.93°` PM, `13`-device RustLVS `0` mismatches). Flagship B solves 4 real RustEMS blocks (`100%` warm cache hits, passive/reciprocal) + KiCad BPF (`S21 = 16.03 dB`, `K = 1.98`, `6.81e-13%` AC vs `ngspice-47`, TopMetal2 conductivity adjoint verified) | **Verified** *(Flagship B uses a small-signal transconductor equivalent model for the active stage)* |
 | **G8** Engineering discipline | `deny(unsafe_code)`; Rust 1.100.0; fmt, clippy, deny; 1T == NT determinism; no local paths | **Test:** `phase3_netlist_lvs.rs` (`determinism_1t_4t_12t_across_15_circuits`, byte-identical). **CI:** `.github/workflows/ci.yml` runs fmt, clippy (with and without the GUI feature), tests on Mesa Lavapipe, `cargo doc -D warnings` and `cargo deny` | **Enforced locally.** The CI workflow is new in Phase 7 and has not yet run on GitHub |
 
 ## Quickstart
@@ -102,6 +104,15 @@ rustschem plot "$RAW" --kind bode --expr 'v(out)' --out rc_bode.svg --format jso
 Each command prints one `rusteda.v1` envelope with `--format json`. The exit code is `0` on
 success, `1` for a domain failure (ERC, simulation, LVS mismatch, diff found) and `2` for any
 other error. See [CLI & Agents](cli-and-agents.md) for every flag and payload.
+
+## Mixed-Signal v2 Integration
+
+RustSchem v2 (`schema_version: 2`) extends the schematic capture engine into the front-end of the [RustEDA Mixed-Signal Analog + Digital Flow](https://lab-emi.github.io/RustEDA/mixed-signal/) while remaining 100% backward-compatible with frozen v1 sheets (`5/5` byte-identical):
+
+- **Coordinate-invariant electrical digest (`elec_rev`)**: Separates electrical identity from visual layout (`revision_sha256`), enabling zero-churn ECO sync across `RustSchem`, `RustLayout`, and `RustROAD`.
+- **Packed vector buses & live RTL/Verilog-A import**: `rustschem import-module` queries `rustsys inspect-interface` (verified on `200` positive / `100` negative SV-2017 interfaces; `112 ms` P95 warm re-sync preserving user geometry and custom pin offsets), and `rustschem import-va` parses Verilog-A ports with content-addressed OpenVAF `.osdi` caching (`18.6 ms` warm hit).
+- **Multi-view partitioning, `rusteda-ams` co-sim & stacked Mixed Plot**: Partitioning honors `ViewConfig` (`functional` / `transistor` / `timed` / `extracted`, hard-locking `extracted` without Tier 3 PEX evidence), executes native lock-step SPICE + HDL co-simulation via `--backend rusteda-ams`, and renders stacked analog + 4-state digital (`0/1/X/Z`) + packed-bus Mixed Plots in SVG, PDF, and PNG.
+- **Direct GDS LVS, Flow Status Ribbon & semantic focus**: Supports direct `rustschem lvs --layout chip.gds` (via `RustLVS`), displays live Tier 0–3 abstract/sync status in the workbench Flow Status Ribbon, and exchanges semantic `rusteda.focus.v1` messages with `RustLayout` and `RustEDA Studio`. See the [Mixed-Signal CLI Guide](../crates/rustschem-cli/MIXED_SIGNAL.md).
 
 ## Documentation
 

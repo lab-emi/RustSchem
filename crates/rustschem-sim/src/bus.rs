@@ -35,7 +35,8 @@ use sha2::{Digest, Sha256};
 
 use crate::dataset::SimDataset;
 use crate::plugin::{
-    PluginRunOutput, load_all_simulator_manifests, run_plugin_manifest, validate_plugin_manifest,
+    ManifestSource, PluginRunOutput, load_all_simulator_manifests_with_source,
+    run_plugin_with_models, validate_plugin_manifest,
 };
 use crate::registry::SimulatorKind;
 use crate::rustems::{
@@ -661,7 +662,6 @@ impl SimulationBus {
         {
             return Err(crate::rustspice::cancelled_error("simulation"));
         }
-        let work_dir = canonical_dir(&req.work_dir)?;
         let mut diagnostics = Vec::new();
         let mut sim_db = db.clone();
         apply_analysis_filter(&mut sim_db, &req.analyses_filter)?;
@@ -680,8 +680,8 @@ impl SimulationBus {
         let manifest = if native {
             None
         } else {
-            let all = load_all_simulator_manifests(req.project_dir.as_deref())?;
-            let m = all
+            let all = load_all_simulator_manifests_with_source(req.project_dir.as_deref())?;
+            let (m, source) = all
                 .get(&backend)
                 .or_else(|| {
                     all.iter()
@@ -693,26 +693,45 @@ impl SimulationBus {
                     name: backend.clone(),
                 })?
                 .clone();
-            if m.kind == SimulatorKind::Em {
-                return Err(SchemError::InvalidOp(format!(
-                    "`{}` is an EM solver; use `rustschem em-extract` or `--with-em`",
-                    m.name
-                )));
+            match m.kind {
+                SimulatorKind::Em => {
+                    return Err(SchemError::InvalidOp(format!(
+                        "`{}` is an EM field solver (role: em-only), not a circuit simulator: \
+                         use `rustschem em-extract` or `rustschem sim --with-em` (RustEMS) for \
+                         EM-backed blocks, and an analog backend (`rustspice`, `ngspice`, \
+                         `xyce`) for the circuit",
+                        m.name
+                    )));
+                }
+                SimulatorKind::Digital => {
+                    return Err(SchemError::InvalidOp(format!(
+                        "`{}` is a digital RTL simulator (role: digital-verilog) and cannot run \
+                         the analog analyses of `rustschem sim`: export structural Verilog with \
+                         `rustschem netlist --dialect verilog` and run `{}` on it directly, or \
+                         pick an analog backend (`rustspice`, `ngspice`, `xyce`)",
+                        m.name, m.executable
+                    )));
+                }
+                SimulatorKind::Circuit | SimulatorKind::Mixed => {}
             }
             validate_plugin_manifest(&m)?;
-            Some(m)
+            Some((m, source))
         };
         let dialect = match &manifest {
             None => NetlistDialect::RustSpice,
-            Some(m) => NetlistDialect::parse(&m.netlist_dialect)?,
+            Some((m, _)) => NetlistDialect::parse(&m.netlist_dialect)?,
         };
         if matches!(dialect, NetlistDialect::Cdl | NetlistDialect::Verilog) {
             return Err(SchemError::InvalidOp(format!(
-                "netlist dialect `{}` is not a simulation dialect",
+                "netlist dialect `{}` is not a simulation dialect: `{backend}` cannot run the \
+                 sheet's analog analyses; pick an analog backend (`rustspice`, `ngspice`, `xyce`)",
                 dialect.as_str()
             )));
         }
         let touchstone_ok = matches!(dialect, NetlistDialect::RustSpice | NetlistDialect::Spectre);
+        // Create the run directory only once the backend is known to be usable, so a rejected
+        // backend (EM-only, digital, CDL/Verilog dialect) leaves no empty run dir behind.
+        let work_dir = canonical_dir(&req.work_dir)?;
 
         // EM extraction (content-addressed cache, parallel).
         let em_blocks = if req.with_em {
@@ -841,7 +860,7 @@ impl SimulationBus {
         let mut op_nodes = BTreeMap::new();
         let mut plugin = None;
 
-        if let Some(m) = &manifest {
+        if let Some((m, source)) = &manifest {
             let (deck, _) = &decks[0];
             let mut ph = BTreeMap::new();
             ph.insert(
@@ -874,7 +893,25 @@ impl SimulationBus {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             );
-            let out = run_plugin_manifest(m, deck, &work_dir, &ph)?;
+            let ngspice = if m.name == "ngspice" && *source == ManifestSource::Builtin {
+                let ihp = req
+                    .pdk_override
+                    .or_else(|| sim_db.pdk.as_deref().and_then(|p| PdkKind::parse(p).ok()))
+                    == Some(PdkKind::IhpSg13g2);
+                // Other PDKs use native ngspice models. Only load their
+                // explicitly requested libraries, not unrelated discovered ones.
+                Some((
+                    if ihp {
+                        osdi_paths.as_slice()
+                    } else {
+                        req.osdi_paths.as_slice()
+                    },
+                    ihp,
+                ))
+            } else {
+                None
+            };
+            let out = run_plugin_with_models(m, deck, &work_dir, &ph, ngspice)?;
             if out.exit_code != 0 {
                 let detail = if out.stderr.trim().is_empty() {
                     out.log_output_path
@@ -1100,10 +1137,21 @@ impl SimulationBus {
         let net = generate_netlist(&dc_db, symbols, &opts)?;
         let deck = work_dir.join(format!("{}_adjoint_op.sp", sanitize_ident(&db.name)));
         write_atomic(&deck, net.text.as_bytes())?;
+        let osdi = resolve_osdi(
+            db,
+            req.pdk_override,
+            req.corner,
+            req.include_pdk_libs,
+            &req.osdi_paths,
+        );
         let adapter = RustSpiceAdapter::discover()?;
         let ropts = RustSpiceRunOptions {
             device: req.device.clone(),
             threads: req.threads,
+            osdi_paths: osdi,
+            corner: req.corner,
+            pdk_override: req.pdk_override,
+            include_pdk_libs: req.include_pdk_libs,
             timeout_secs: req.timeout_secs,
             ..RustSpiceRunOptions::default()
         };

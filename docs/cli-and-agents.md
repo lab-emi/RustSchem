@@ -263,12 +263,26 @@ List the 64 built-in clean-room symbols: `analog_basic` (38), `ihp` (11), `rf_em
 (4) and `gf180` (2). Each entry has `id`, `category`, `display_name`, `refdes_prefix`, `pdk`,
 `variants` and `pins`.
 
+### `symbols show <id>`
+
+Show one symbol: its pins (name, MGU offset from the origin in `R0`, direction, `optional_bulk`),
+parameter defaults with units, variants, and the netlist template of every dialect. IDs match
+case-insensitively; an unknown ID exits 2 with `RSCHEM_NOT_FOUND`.
+
+```sh
+rustschem symbols show ihp:npn13G2 --format json
+```
+
 ### `simulators list` / `simulators probe`
 
 - `list` prints the built-in manifests and any TOML plugins without running anything:
-  `name`, `kind`, `netlist_dialect`, `capabilities`, `source` and `sandbox_ok`.
-- `probe` resolves each executable through its environment variable, then `.work/target`, then
-  `$PATH`. It reports `available`, `resolved_via` and `version` (3 s timeout per probe).
+  `name`, `kind`, `role` (`analog-sim`, `em-only`, `digital-verilog`, `mixed-signal`),
+  `sim_backend` (whether `rustschem sim --backend` accepts it), `netlist_dialect`,
+  `capabilities`, `source` and `sandbox_ok`.
+- `probe` resolves each executable through its environment variable, then `.work/target` above
+  the working directory, then `.work/target` above the `rustschem` executable, then `$PATH`. It
+  reports `available`, `resolved_via` (`workspace:…`, `exe:…`, `PATH`, …), `role` and `version`
+  (3 s timeout per probe).
 
 ### `netlist`
 
@@ -335,7 +349,8 @@ rustschem sim divider.rschem --param R2.r=1.5k --analysis op --format json
 
 Flags:
 
-- **Backend and models:** `--backend`, `--corner`, `--pdk`, `--include-pdk-libs`,
+- **Backend and models:** `--backend`, `--corner`, `--pdk`, `--no-pdk-libs` (PDK model cards
+  are emitted by default when the sheet names a PDK; `--include-pdk-libs` is still accepted),
   `--osdi <file>` (repeatable), `--include <file>` (repeatable)
 - **What to run:** `--analysis op,dc,ac,tran,noise,sp` (or analysis ids),
   `--param KEY=VALUE` (repeatable)
@@ -448,12 +463,12 @@ post-layout re-simulation. Series `R_par` values are recorded as comments.
 Launch the Paper & Ink desktop workbench.
 
 ```sh
-rustschem view fixtures/canonical/diff_amp.rschem --theme paper_light --watch-focus focus.json
+rustschem view fixtures/canonical/diff_amp.rschem --theme paper-light --watch-focus focus.json
 ```
 
 Flags:
 
-- `--theme <paper_light|publication_bw|signal_forge_dark|light|dark>`
+- `--theme <paper-light|publication-bw|signal-forge-dark|light|dark>` (`_` spellings are also accepted)
 - `--keymap <modern|xschem|virtuoso>`
 - `--watch-focus`: a RustLayout-compatible `focus.json`, polled every 150 ms.
 
@@ -462,6 +477,29 @@ decks on open.
 
 The dock tabs are Canvas, Symbols, Inspector, Hierarchy, ERC, Tuner, Console and Plot. When idle,
 the event loop waits with `ControlFlow::Wait` and draws nothing.
+
+Editing on the canvas (Modern keymap; toolbar buttons show the active keymap's bindings):
+
+- **Select.** Click to select; Shift+click adds or removes an instance; Shift+drag on empty
+  canvas box-selects every instance whose body lies inside the box. Plain drag on empty canvas
+  pans.
+- **Group edits.** Del, Cmd/Ctrl+C and dragging a selected instance act on the whole selection.
+  Each is a single undo step.
+- **Rotate and flip.** `R` / `F` reroute the selected instance's wires onto its new pin
+  positions. If rerouting would split or merge a connected net, the edit is refused and the sheet
+  is left unchanged.
+- **Copy, paste and duplicate.** Cmd/Ctrl+C puts the selection on the system clipboard as
+  `rustschem.clipboard.v1` JSON. Cmd/Ctrl+V pastes at the cursor, or 2 grid steps down-right when
+  the cursor is off the canvas. Cmd/Ctrl+D duplicates. Pasted instances get fresh reference
+  designators, keep parameters, variant, orientation and EM block, and start unconnected.
+- **Simulation setup.** With nothing selected, the Inspector shows:
+  - **PDK:** none, IHP SG13G2, SKY130A or GF180MCU-D.
+  - **Corner:** TT/SS/FF/SF/FS, used by Run Sim and Run Adjoint.
+  - **One card per analysis:** enable it, edit its settings, add a setting, or remove the
+    analysis.
+  - **`+ Add analysis`:** OP, DC, AC, TRAN, NOISE or SP, with editable starter settings.
+
+  Sheet changes here are undoable.
 
 This command needs the default `gui` feature. In a `--no-default-features` build it exits with
 code `2`.

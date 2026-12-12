@@ -29,8 +29,21 @@ use crate::rustems::{sanitize_ident, write_atomic};
 const RUSTSPICE_OUTPUT_CAP: u64 = 256 * 1024 * 1024;
 /// Maximum number of points in a single sweep / corner / Monte Carlo campaign.
 const MAX_SWEEP_POINTS: usize = 100_000;
-/// Nominal threshold-voltage magnitude used for the OP region estimate when none is given.
-const DEFAULT_VTH: f64 = 0.4;
+
+/// Nominal magnitudes for the voltage-only region estimate, in volts.
+/// An explicit instance `vth` takes precedence over this approximation.
+fn nominal_vth(symbol: &str) -> f64 {
+    match symbol {
+        "ihp:sg13_lv_nmos" | "ihp:sg13_lv_pmos" => 0.30,
+        "ihp:sg13_hv_nmos" | "ihp:sg13_hv_pmos" => 0.45,
+        "sky130:nfet_01v8_lvt" => 0.32,
+        "sky130:pfet_01v8_hvt" => 0.50,
+        "sky130:nfet_01v8" | "sky130:pfet_01v8" => 0.42,
+        s if s.starts_with("gf180:") => 0.50,
+        _ => 0.40,
+    }
+}
+
 /// Error-message prefix identifying a clean cooperative cancellation.
 pub const CANCELLED_PREFIX: &str = "RSCHEM_SIM_CANCELLED";
 
@@ -343,6 +356,8 @@ fn symbol_for<'a>(
         return Some(std::borrow::Cow::Owned(doc));
     }
     let alias = match inst.symbol.as_str() {
+        "sky130:nfet_01v8_lvt" => "sky130:nfet_01v8",
+        "sky130:pfet_01v8_hvt" => "sky130:pfet_01v8",
         "analog_basic:nmos4" => "analog_basic:nmos_4t",
         "analog_basic:pmos4" => "analog_basic:pmos_4t",
         other => other,
@@ -350,13 +365,12 @@ fn symbol_for<'a>(
     symbols.get(alias).map(std::borrow::Cow::Borrowed)
 }
 
-/// Compute DC OP terminal voltages and a square-law region estimate (`cutoff` / `linear` /
-/// `saturation`) for every top-level MOS instance whose pins map to netlist nodes in `op_nodes`.
+/// Compute DC OP terminal voltages and a square-law region estimate (`cutoff` / `subth` /
+/// `linear` / `sat`) for every top-level MOS instance whose pins map to netlist nodes in `op_nodes`.
 ///
 /// Pin-to-node mapping is read from the instance's own deterministic `RustSpice` netlist card
 /// (aligned token-by-token with the symbol's netlist template), so it always matches the node
-/// names written by the simulator. `|V_th|` defaults to 0.4 V unless the instance carries a
-/// `vth` parameter.
+/// names written by the simulator. `|V_th|` defaults to a device-specific nominal estimate.
 #[must_use]
 pub fn extract_op_device_metrics(
     db: &SchematicDb,
@@ -440,15 +454,17 @@ pub fn extract_op_device_metrics(
             .params
             .get("vth")
             .and_then(|v| rustschem_core::parse_si_number(v).ok())
-            .map_or(DEFAULT_VTH, f64::abs);
+            .map_or_else(|| nominal_vth(&inst.symbol), f64::abs);
         let region = v_gs.zip(v_ds).map(|(vgs, vds)| {
             let (vov_drive, vds_eff) = if pmos { (-vgs, -vds) } else { (vgs, vds) };
-            if vov_drive <= vth {
+            if vov_drive < 0.15 {
                 "cutoff"
+            } else if vov_drive < vth {
+                if vds_eff > 0.05 { "subth" } else { "cutoff" }
             } else if vds_eff < vov_drive - vth {
                 "linear"
             } else {
-                "saturation"
+                "sat"
             }
             .to_owned()
         });
@@ -596,28 +612,34 @@ impl RustSpiceAdapter {
             .current_dir(work_dir);
         let (stdout, stderr) = self.run_bounded_cmd(cmd, opts.timeout_secs, cancel, "run")?;
 
-        let dataset =
+        let mut dataset =
             if raw_path.is_file() && fs::metadata(&raw_path).map(|m| m.len()).unwrap_or(0) > 0 {
                 crate::dataset::parse_raw_file(&raw_path, &limits)?
             } else {
                 SimDataset::default()
             };
-        let sp = match &sp_json_path {
-            Some(p) if p.is_file() => {
-                let text = fs::read_to_string(p)
-                    .map_err(|e| SchemError::Io(format!("{}: {e}", p.display())))?;
-                Some(
-                    serde_json::from_str::<SpAnalysisJson>(&text)
-                        .map_err(|e| SchemError::InvalidJson(format!("{}: {e}", p.display())))?,
-                )
-            }
-            _ => None,
-        };
+        // A pure .sp deck leaves an empty raw file. Track this before
+        // merging its separately written JSON into the plot collection.
+        let raw_path = (!dataset.plots.is_empty()).then_some(raw_path);
+        let sp = sp_json_path
+            .as_deref()
+            .filter(|p| p.is_file())
+            .map(|p| crate::dataset::read_sp_json(p, &limits))
+            .transpose()?;
+        if let Some(analysis) = &sp
+            && !dataset.plots.iter().any(|plot| {
+                plot.plot_name.eq_ignore_ascii_case("S-Parameter Analysis")
+                    || plot.variables.iter().any(|v| v.kind == TraceKind::SParam)
+            })
+        {
+            dataset
+                .plots
+                .push(crate::dataset::sp_json_to_plot(analysis));
+        }
         let op_nodes = extract_op_nodes(&dataset);
         Ok(RustSpiceRunResult {
             netlist_path: deck_path.to_path_buf(),
-            // `.sp`-only decks leave an empty raw file behind; only report real datasets.
-            raw_path: (!dataset.plots.is_empty()).then_some(raw_path),
+            raw_path,
             sp_json_path: sp_json_path.filter(|p| p.is_file()),
             dataset,
             sp,
@@ -649,6 +671,9 @@ impl RustSpiceAdapter {
             .args(["--device", &opts.device])
             .args(["--threads", &opts.threads.to_string()])
             .args(["--format", "json"]);
+        for osdi in &opts.osdi_paths {
+            cmd.arg("--osdi").arg(osdi);
+        }
         if let Some(dir) = deck_path.parent().filter(|d| !d.as_os_str().is_empty()) {
             cmd.current_dir(dir);
         }

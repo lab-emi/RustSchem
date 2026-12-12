@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 RustEDA contributors
 
+#![deny(unsafe_code)]
+
 //! Canonical `.rschem` / `.rsym` JSON codecs, clean-room `xschem` / `Qucs-S` / SPICE / CDL
 //! importers, 3-PDK corner management, and multi-dialect hierarchical netlister.
 
+pub mod abstract_view;
+pub mod hdl;
 pub mod netlist;
+pub mod partition;
 pub mod pdk;
 pub mod qucs;
 pub mod spice_import;

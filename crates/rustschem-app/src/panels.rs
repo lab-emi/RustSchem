@@ -18,6 +18,7 @@ use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect, RichText,
@@ -26,24 +27,37 @@ use egui::{
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
 use egui_extras::{Column, TableBuilder};
 use rustschem_core::{
-    GRID_STEP_MGU, InstanceRec, ParamSchema, PointI64, RectI64, SchemResult, SchematicDb, Severity,
-    StrokeRole, SymbolDoc, SymbolPrimitive, TransformD4,
+    AnalysisKind, GRID_STEP_MGU, InstanceRec, LabelKind, ParamSchema, PinDirection, PointI64,
+    RectI64, SchemResult, SchematicDb, Severity, StrokeRole, SymbolDoc, SymbolPrimitive,
+    TransformD4,
 };
+use rustschem_formats::{PdkKind, ProcessCorner};
 use rustschem_layout::extract_sheet_connectivity;
 use rustschem_render::{
     DisplayList, OverlayData, RenderOptions, Rgba8, Viewport, build_display_list, write_pdf_file,
     write_svg_file,
 };
+use rustschem_sim::{
+    AdjointRequest, ExprContext, ExprEvalLimits, ExprValue, SimDataset, SimulationBus,
+};
 use rustschem_symbols::SymbolLibrary;
 
 use crate::cross_probe::{
-    build_spef_overlay_with, focus_for_schematic_item_with, infer_sheet_pdk, parse_spef_str,
-    run_rustlvs_and_back_annotate, spef_badge_text, write_focus_file,
+    PlotDomain, build_spef_overlay_with, evaluate_with_fallback, infer_sheet_pdk, parse_spef_str,
+    plot_domain, run_rustlvs_and_back_annotate, schematic_focus_message, select_plot_index,
+    spef_badge_text,
 };
+use crate::jobs::{JobKind, JobOutcome};
 use crate::plot_panel::{PlotExportFormat, PlotPanelState, draw_plot_panel, load_dataset_file};
-use crate::state::{KeymapAction, KeymapProfile, SymbolSearchHit, ToolMode, WorkbenchState};
+use crate::state::{
+    KeymapAction, KeymapProfile, SymbolSearchHit, ToolMode, WorkbenchState,
+    adjoint_device_matches_refdes,
+};
 use crate::theme::{UiPalette, UiThemePreset, apply_theme, dock_style, rgba8_to_color32};
-use crate::tuner::TunerStatus;
+use crate::tuner::{
+    TunerEvent, TunerStatus, em_block_count, format_si_unit, is_internal_node, is_sparam_plot,
+    parse_si_input,
+};
 
 /// Maximum retained console lines (oldest lines are dropped first).
 const CONSOLE_CAPACITY: usize = 4_000;
@@ -51,6 +65,10 @@ const CONSOLE_CAPACITY: usize = 4_000;
 const HIT_PREFILTER_MGU: i64 = 120_000;
 /// Upper bound on primitives painted by the CPU fallback canvas (no GPU texture available).
 const FALLBACK_PRIMITIVE_BUDGET: usize = 60_000;
+/// Status-bar text while a background RustSpice run is in flight.
+pub const SIM_RUNNING_BANNER: &str = "RustSpice simulation running in the background...";
+/// Centered onboarding hint painted on an empty sheet.
+pub const EMPTY_SHEET_HINT: &str = "Press A to place a symbol \u{b7} W to wire \u{b7} L to add a net label \u{b7} Drop a .rschem / .sch / .sp file";
 
 /// Category filters offered by the Symbols palette (`label`, `pack/category prefix`).
 pub const SYMBOL_CATEGORIES: [(&str, &str); 6] = [
@@ -166,6 +184,7 @@ pub enum HostAction {
     PlotExportDialog(PlotExportFormat),
     /// Load a `.raw` / `.sNp` / `.csv` dataset into the Plot dock.
     LoadDatasetDialog,
+    LoadEcoDialog,
     /// Pick a layout SPICE netlist, run `RustLVS`, and back-annotate mismatches.
     LvsLayoutDialog,
     /// Pick a `RustRCX` SPEF file and annotate per-net parasitic RC badges.
@@ -231,6 +250,25 @@ pub struct ViewportBridge {
     pub plot_panel: PlotPanelState,
     /// LVS / SPEF cross-probe back-annotation painted over the canvas.
     pub cross_probe_overlay: Option<OverlayData>,
+    /// Height (points) of the main toolbar row last frame (one row is ~22 pt).
+    pub toolbar_row_height: f32,
+    /// Focus (and select) the Label / Port name field on the next frame.
+    pub focus_connector_name: bool,
+    /// Inspector sheet `.param` edit buffers (`key -> value text`).
+    pub sheet_param_buffers: BTreeMap<String, String>,
+    /// Fingerprint of the sheet params that populated `sheet_param_buffers`.
+    pub sheet_param_fp: Option<u64>,
+    /// `+ Add parameter` row: pending name and value.
+    pub new_param_key: String,
+    pub new_param_value: String,
+    /// Inspector analysis setting edit buffers (`"<id>\u{1f}<key>" -> text`).
+    pub analysis_buffers: BTreeMap<String, String>,
+    /// Fingerprint of the analyses that populated `analysis_buffers`.
+    pub analysis_fp: Option<u64>,
+    /// Per-analysis `+ setting` row: pending key and value.
+    pub analysis_new_setting: BTreeMap<String, (String, String)>,
+    /// Active Shift+drag box selection: `(anchor, current)` in world MGU.
+    pub box_select: Option<(PointI64, PointI64)>,
 }
 
 impl fmt::Debug for ViewportBridge {
@@ -329,9 +367,14 @@ pub fn draw_workbench_ui(
         .frame(
             egui::Frame::NONE
                 .fill(pal.paper)
-                .inner_margin(egui::Margin::symmetric(8, 4)),
+                .inner_margin(egui::Margin::symmetric(8, 3)),
         )
-        .show(ui, |ui| draw_toolbar(ui, &ctx, state, bridge, dock));
+        .show(ui, |ui| {
+            draw_header(ui, &ctx, state, bridge, dock);
+            ui.add_space(2.0);
+            draw_toolbar(ui, state, bridge);
+            draw_flow_ribbon(ui, state);
+        });
 
     egui::Panel::bottom("rustschem-statusbar")
         .resizable(false)
@@ -362,43 +405,482 @@ pub fn draw_workbench_ui(
 
     draw_quick_place_modal(&ctx, state, bridge);
     draw_credits_modal(&ctx, state);
+    draw_eco_review(&ctx, state, bridge);
 }
 
-/// Apply a completed background tuner / simulation result to the workbench.
-///
-/// Returns `true` when new results arrived (the caller should redraw).
-pub fn poll_background(state: &mut WorkbenchState) -> bool {
-    let Some(snapshot) = state.tuner.poll_result() else {
-        return false;
+/// The ribbon always occupies one row. Narrow windows scroll it horizontally.
+pub fn draw_flow_ribbon(ui: &mut Ui, state: &mut WorkbenchState) {
+    use crate::state::FlowState;
+    let interval = std::time::Duration::from_secs(1);
+    if state.flow_checked.is_none_or(|t| t.elapsed() >= interval) {
+        state.refresh_flow_status();
+    }
+    if state.current_file.is_some() {
+        ui.ctx().request_repaint_after(interval);
+    }
+    egui::ScrollArea::horizontal()
+        .id_salt("flow-ribbon")
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (i, label) in state.flow.labels().into_iter().enumerate() {
+                    let status = state.flow.states[i];
+                    let bg = match status {
+                        FlowState::Green => Color32::from_rgb(20, 113, 77),
+                        FlowState::Amber => Color32::from_rgb(152, 85, 4),
+                        FlowState::Crimson => Color32::from_rgb(180, 35, 24),
+                        FlowState::Grey => Color32::from_rgb(92, 100, 112),
+                    };
+                    let response = ui.add(
+                        egui::Button::new(RichText::new(label).small().color(Color32::WHITE))
+                            .fill(bg)
+                            .corner_radius(10.)
+                            .sense(if status == FlowState::Amber {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            }),
+                    );
+                    let tip = match status {
+                        FlowState::Amber => "Pending changes · Click to review",
+                        FlowState::Green => "In sync",
+                        FlowState::Crimson => "Verification failed or conflicted",
+                        FlowState::Grey => "Not started",
+                    };
+                    if response
+                        .on_hover_text(format!("{tip}\n{}", state.flow.changes.join("\n")))
+                        .clicked()
+                    {
+                        state.review_eco(i);
+                    }
+                }
+            });
+        });
+}
+
+fn draw_eco_review(ctx: &egui::Context, state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
+    let Some(review) = state.eco_review.as_ref() else {
+        return;
     };
-    state.op_nodes = snapshot.op_nodes.clone();
-    state.op_devices = snapshot.op_devices.clone();
-    let foms = snapshot
-        .foms
-        .iter()
-        .take(4)
-        .map(|(k, v)| format!("{k}={}", fmt_eng(*v)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    log(
-        state,
-        format!(
-            "[sim] RustSpice OP #{} done in {} ms: {} nodes, {} devices{}{}",
-            snapshot.generation,
-            snapshot.elapsed_ms,
-            snapshot.op_nodes.len(),
-            snapshot.op_devices.len(),
-            if foms.is_empty() { "" } else { "; " },
-            foms
-        ),
-    );
-    state.status_banner = format!(
-        "Operating point updated ({} ms, run #{})",
-        snapshot.elapsed_ms, snapshot.generation
-    );
+    let (mut apply, mut dismiss) = (false, false);
+    let response = egui::Modal::new(egui::Id::unique("eco-review")).show(ctx, |ui| {
+        ui.set_width(490.);
+        ui.heading("Interactive ECO Review");
+        ui.label(&review.title);
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .max_height(310.)
+            .show(ui, |ui| {
+                for change in &review.changes {
+                    ui.label(change);
+                }
+                if !review.details.is_empty() {
+                    ui.monospace(&review.details);
+                }
+                if let Some(e) = &review.error {
+                    ui.colored_label(state.theme.ui_palette().error, e);
+                }
+            });
+        if !review.can_apply() {
+            ui.label("Choose a schematic edit batch to preview changes.");
+            ui.label("Layout and P&R status comes from rusteda sync.");
+        } else if state.mixed_sheet.is_some() {
+            ui.label("Apply writes the reviewed v2 sheet atomically.");
+        } else {
+            ui.label("Apply makes one undoable edit. Save to persist it.");
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Load edit batch…").clicked() {
+                bridge.pending_actions.push(HostAction::LoadEcoDialog);
+            }
+            apply = ui
+                .add_enabled(review.can_apply(), egui::Button::new("Apply"))
+                .clicked();
+            dismiss = ui.button("Dismiss").clicked();
+        });
+    });
+    if dismiss || response.should_close() {
+        state.eco_review = None;
+    } else if apply
+        && let Err(e) = state.apply_reviewed_eco()
+        && let Some(review) = &mut state.eco_review
+    {
+        review.error = Some(e.to_string());
+    }
+}
+
+/// Apply completed background work (tuner / `Run Sim`, LVS, adjoint) to the workbench.
+///
+/// Returns `true` when anything changed (the caller should redraw). Failures and
+/// cancellations are surfaced in the status bar and Console; the status bar is
+/// never left showing a stale "running" message.
+pub fn poll_background(state: &mut WorkbenchState, bridge: &mut ViewportBridge) -> bool {
+    let mut changed = false;
+    if let Some(event) = state.tuner.poll_event() {
+        apply_tuner_event(state, bridge, event);
+        changed = true;
+    }
+    for outcome in state.jobs.poll() {
+        apply_job_outcome(state, bridge, outcome);
+        changed = true;
+    }
+    if state.status_banner == SIM_RUNNING_BANNER && state.tuner.status != TunerStatus::Running {
+        state.status_banner = match state.tuner.status {
+            TunerStatus::Error => "Simulation failed (see Console)".to_owned(),
+            _ => {
+                "Simulation cancelled (sheet or parameters changed); press Run Sim again".to_owned()
+            }
+        };
+        log(state, "[sim] background run cancelled before completion");
+        changed = true;
+    }
+    if changed {
+        state.redraw_needed = true;
+    }
+    changed
+}
+
+/// First line of `message`, trimmed to at most `max` characters.
+fn summarize_message(message: &str, max: usize) -> String {
+    let line = message
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("unknown error");
+    if line.chars().count() > max {
+        let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+        format!("{cut}\u{2026}")
+    } else {
+        line.to_owned()
+    }
+}
+
+/// Log a multi-line error message under `tag` (bounded).
+fn log_error_lines(state: &mut WorkbenchState, tag: &str, headline: &str, message: &str) {
+    log(state, format!("{tag} error: {headline}"));
+    for line in message
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .take(40)
+    {
+        log(state, format!("{tag}   {line}"));
+    }
+}
+
+/// Apply one tuner / `Run Sim` event: results feed the OP overlay, Inspector,
+/// and the Plot dock (`last_dataset`); failures reach the status bar + Console.
+pub fn apply_tuner_event(
+    state: &mut WorkbenchState,
+    bridge: &mut ViewportBridge,
+    event: TunerEvent,
+) {
+    match event {
+        TunerEvent::Completed(snapshot) => {
+            let snapshot = *snapshot;
+            let foms = snapshot
+                .foms
+                .iter()
+                .take(4)
+                .map(|(k, v)| format!("{k}={}", fmt_eng(*v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let plots = snapshot.dataset.as_ref().map_or_else(String::new, |ds| {
+                ds.plots
+                    .iter()
+                    .map(|p| format!("{} ({} pts)", p.plot_name, p.num_points))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            log(
+                state,
+                format!(
+                    "[sim] RustSpice run #{} done in {} ms: {} nodes, {} devices{}{}",
+                    snapshot.run_index,
+                    snapshot.elapsed_ms,
+                    snapshot.op_nodes.len(),
+                    snapshot.op_devices.len(),
+                    if foms.is_empty() { "" } else { "; " },
+                    foms
+                ),
+            );
+            if !plots.is_empty() {
+                log(state, format!("[sim] dataset -> Plot dock: {plots}"));
+            }
+            if let Some(ds) = &snapshot.dataset {
+                if let Some(blocks) = ds.metadata.get("em_blocks") {
+                    let hits = ds.metadata.get("em_cache_hits").map_or("0", String::as_str);
+                    log(
+                        state,
+                        format!("[sim] RustEMS: {blocks} EM block(s), {hits} cache hit(s)"),
+                    );
+                }
+                if let Some(sp) = ds.plots.iter().find(|p| is_sparam_plot(p)) {
+                    let traces: Vec<&str> = sp
+                        .variables
+                        .iter()
+                        .map(|v| v.name.as_str())
+                        .filter(|n| !n.eq_ignore_ascii_case("frequency"))
+                        .collect();
+                    log(
+                        state,
+                        format!(
+                            "[sim] S-parameters ({} pts): {} -> Plot dock (Smith / Bode)",
+                            sp.num_points,
+                            traces.join(", ")
+                        ),
+                    );
+                }
+            }
+            state.status_banner = format!(
+                "Simulation finished ({} ms, run #{})",
+                snapshot.elapsed_ms, snapshot.run_index
+            );
+            state.op_nodes = snapshot.op_nodes;
+            state.op_devices = snapshot.op_devices;
+            if let Some(dataset) = snapshot.dataset {
+                state.last_dataset = Some(dataset);
+                bridge.plot_panel.last_error = None;
+                bridge.plot_panel.on_dataset_replaced();
+            }
+        }
+        TunerEvent::Failed(message) => {
+            let summary = summarize_message(&message, 160);
+            state.status_banner = format!("Simulation failed: {summary}");
+            log_error_lines(state, "[sim]", "RustSpice run failed", &message);
+        }
+        TunerEvent::Cancelled => {
+            state.status_banner =
+                "Simulation result discarded (parameters changed); a newer run is pending"
+                    .to_owned();
+            log(state, "[sim] stale result discarded");
+        }
+    }
     state.scene_dirty = true;
     state.redraw_needed = true;
-    true
+}
+
+/// Apply one finished background job (LVS overlay, DC adjoint).
+pub fn apply_job_outcome(
+    state: &mut WorkbenchState,
+    bridge: &mut ViewportBridge,
+    outcome: JobOutcome,
+) {
+    match outcome {
+        JobOutcome::Ams {
+            path,
+            revision,
+            result,
+        } => {
+            if state.current_file.as_ref() != Some(&path)
+                || state
+                    .mixed_sheet
+                    .as_ref()
+                    .and_then(|d| d.revision_sha256().ok())
+                    .as_ref()
+                    != Some(&revision)
+            {
+                log(state, "[sim] Discarded stale mixed result");
+                return;
+            }
+            match result {
+                Ok(ds) => {
+                    state.ams_failed = false;
+                    state.last_dataset = Some(*ds);
+                    bridge.plot_panel.on_dataset_replaced();
+                    bridge.plot_panel.expressions.clear();
+                    bridge.plot_panel.active_kind = rustschem_render::PlotKind::Mixed;
+                    state.status_banner = "rusteda-ams complete · Mixed plot ready".into();
+                }
+                Err(e) => {
+                    state.ams_failed = true;
+                    state.status_banner =
+                        format!("rusteda-ams failed: {}", summarize_message(&e, 160));
+                    log_error_lines(state, "[sim]", "rusteda-ams", &e);
+                }
+            }
+        }
+        JobOutcome::Lvs { layout, result } => match result {
+            Ok(report) => {
+                let verdict = if report.matched {
+                    "CLEAN".to_owned()
+                } else {
+                    format!("{} mismatch(es)", report.mismatches.len())
+                };
+                log(
+                    state,
+                    format!(
+                        "[lvs] RustLVS {} top `{}` vs {}: {verdict} (CDL {})",
+                        report.pdk,
+                        report.top,
+                        layout.display(),
+                        report.cdl_path.display()
+                    ),
+                );
+                for m in &report.mismatches {
+                    let at = m.location.map_or_else(String::new, |p| {
+                        format!(
+                            " @ ({:.1}G, {:.1}G)",
+                            p.x as f64 / GRID_STEP_MGU as f64,
+                            p.y as f64 / GRID_STEP_MGU as f64
+                        )
+                    });
+                    log(state, format!("[lvs]   {}: {}{at}", m.kind, m.message));
+                }
+                if let Some(first) = report
+                    .mismatches
+                    .iter()
+                    .find_map(|m| m.schematic_refdes.clone())
+                {
+                    state.selected_refdes = Some(first);
+                }
+                state.status_banner = format!("LVS {verdict}");
+                bridge.cross_probe_overlay = Some(report.overlay);
+                state.scene_dirty = true;
+            }
+            Err(e) => {
+                state.status_banner = format!("LVS failed: {}", summarize_message(&e, 160));
+                log_error_lines(state, "[lvs]", "RustLVS run failed", &e);
+            }
+        },
+        JobOutcome::Adjoint {
+            target,
+            revision,
+            result,
+            elapsed_ms,
+        } => {
+            let current = state.db.revision_sha256().ok();
+            match result {
+                Ok(_) if revision != current => {
+                    state.status_banner =
+                        "Adjoint result discarded: the sheet changed while it ran".to_owned();
+                    log(state, "[adjoint] stale result discarded (sheet edited)");
+                }
+                Ok(mut grads) => {
+                    grads.sort_by(|a, b| b.gradient.abs().total_cmp(&a.gradient.abs()));
+                    log(
+                        state,
+                        format!(
+                            "[adjoint] {} DC sensitivities of v({target}) in {elapsed_ms} ms",
+                            grads.len()
+                        ),
+                    );
+                    for g in grads.iter().take(12) {
+                        log(
+                            state,
+                            format!(
+                                "[adjoint]   dV/d({}.{}) = {:+.3e}",
+                                g.device, g.param, g.gradient
+                            ),
+                        );
+                    }
+                    state.status_banner = format!(
+                        "Adjoint: {} sensitivities of v({target}) ({elapsed_ms} ms)",
+                        grads.len()
+                    );
+                    state.adjoint_gradients = grads;
+                    state.show_adjoint_overlay = true;
+                    state.scene_dirty = true;
+                }
+                Err(e) => {
+                    state.status_banner = format!("Adjoint failed: {}", summarize_message(&e, 160));
+                    log_error_lines(state, "[adjoint]", "DC adjoint failed", &e);
+                }
+            }
+        }
+        JobOutcome::Lost { kind } => {
+            state.status_banner = format!("{} worker stopped unexpectedly", kind.label());
+            log(
+                state,
+                format!(
+                    "[{}] error: worker stopped unexpectedly",
+                    kind.label().to_ascii_lowercase()
+                ),
+            );
+        }
+    }
+    state.redraw_needed = true;
+}
+
+/// Net the `Run Adjoint` button differentiates: the selected net, else the
+/// first output port, else the first port or label of the root sheet.
+#[must_use]
+pub fn adjoint_target(state: &WorkbenchState) -> Option<String> {
+    if let Some(net) = state.selected_net.clone().filter(|n| !n.trim().is_empty()) {
+        return Some(net);
+    }
+    let root = &state.db;
+    root.ports
+        .iter()
+        .find(|(_, p)| p.direction == PinDirection::Output)
+        .or_else(|| root.ports.iter().next())
+        .map(|(_, p)| p.name.trim().to_owned())
+        .or_else(|| {
+            root.labels
+                .iter()
+                .find(|(_, l)| matches!(l.kind, LabelKind::Local | LabelKind::Global))
+                .map(|(_, l)| l.name.trim().to_owned())
+        })
+        .filter(|n| !n.is_empty())
+}
+
+/// Start a background DC adjoint (`rustspice adjoint`) for [`adjoint_target`];
+/// results become the Adjoint Badges overlay and Inspector sensitivities.
+pub fn run_adjoint(state: &mut WorkbenchState, bridge: &ViewportBridge) {
+    let Some(target) = adjoint_target(state) else {
+        state.status_banner =
+            "Run Adjoint: select a net (or add an output port) to differentiate".to_owned();
+        log(
+            state,
+            "[adjoint] no target net: select a wire/net or add an output port",
+        );
+        return;
+    };
+    let db = state.db.clone();
+    let symbols = state.symbols.clone();
+    let overrides = state.tuner.overrides();
+    let corner = state.tuner.corner;
+    let revision = state.db.revision_sha256().ok();
+    let work_dir = cross_probe_dir(state, "adjoint");
+    let job_target = target.clone();
+    let spawned = state
+        .jobs
+        .spawn(JobKind::Adjoint, bridge.wakeup.clone(), move || {
+            let start = Instant::now();
+            let request = AdjointRequest {
+                target: job_target.clone(),
+                include_pdk_libs: db.pdk.is_some(),
+                corner,
+                device: "cpu".to_owned(),
+                threads: 1,
+                work_dir,
+                param_overrides: overrides,
+                ..AdjointRequest::default()
+            };
+            let result = SimulationBus::new()
+                .run_adjoint(&db, &symbols, &request)
+                .map(|report| report.dc_gradients)
+                .map_err(|e| e.to_string());
+            JobOutcome::Adjoint {
+                target: job_target,
+                revision,
+                result,
+                elapsed_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+            }
+        });
+    match spawned {
+        Ok(()) => {
+            state.status_banner = format!("DC adjoint of v({target}) running in the background...");
+            log(
+                state,
+                format!("[adjoint] started: d v({target}) / d params"),
+            );
+        }
+        Err(e) => {
+            state.status_banner = format!("Run Adjoint: {e}");
+            log(state, format!("[adjoint] not started: {e}"));
+        }
+    }
+    state.redraw_needed = true;
 }
 
 /// Execute one queued [`HostAction`] (native `rfd` dialogs, save, export).
@@ -422,7 +904,13 @@ pub fn execute_host_action(
     match action {
         HostAction::OpenDialog => {
             let picked = titled("Open Schematic")
+                .add_filter(
+                    "Schematics & netlists",
+                    &["rschem", "sch", "sp", "cir", "cdl", "spice"],
+                )
                 .add_filter("RustSchem sheet", &["rschem"])
+                .add_filter("xschem / Qucs-S schematic", &["sch"])
+                .add_filter("SPICE netlist", &["sp", "cir", "cdl", "spice"])
                 .add_filter("All files", &["*"])
                 .pick_file();
             if let Some(path) = picked {
@@ -468,11 +956,19 @@ pub fn execute_host_action(
                 export_plot(state, bridge, &path);
             }
         }
+        HostAction::LoadEcoDialog => {
+            if let Some(path) = titled("Review schematic edit batch")
+                .add_filter("RustSchem edit batch", &["json"])
+                .pick_file()
+            {
+                state.preview_eco(&path);
+            }
+        }
         HostAction::LoadDatasetDialog => {
             let picked = titled("Load Simulation Dataset")
                 .add_filter(
                     "Simulation data",
-                    &["raw", "s1p", "s2p", "s3p", "s4p", "csv"],
+                    &["json", "raw", "s1p", "s2p", "s3p", "s4p", "csv"],
                 )
                 .add_filter("All files", &["*"])
                 .pick_file();
@@ -482,7 +978,10 @@ pub fn execute_host_action(
         }
         HostAction::LvsLayoutDialog => {
             let picked = titled("RustLVS: Layout SPICE Netlist")
-                .add_filter("SPICE netlist", &["spice", "sp", "cir", "cdl", "net"])
+                .add_filter(
+                    "GDSII or extracted netlist",
+                    &["gds", "gz", "spice", "sp", "cir", "cdl", "net"],
+                )
                 .add_filter("All files", &["*"])
                 .pick_file();
             if let Some(path) = picked {
@@ -550,6 +1049,13 @@ pub fn load_dataset(state: &mut WorkbenchState, bridge: &mut ViewportBridge, pat
                     t.frequencies_hz.len()
                 )
             });
+            bridge.plot_panel.on_dataset_replaced();
+            if ds.mixed.is_some() {
+                bridge.plot_panel.active_kind = rustschem_render::PlotKind::Mixed;
+                bridge.plot_panel.expressions.clear();
+            } else if bridge.plot_panel.active_kind == rustschem_render::PlotKind::Mixed {
+                bridge.plot_panel.active_kind = rustschem_render::PlotKind::Waveform;
+            }
             state.last_dataset = Some(ds);
             bridge.plot_panel.last_error = None;
             state.status_banner = format!("Loaded dataset {}", file_label(path));
@@ -565,71 +1071,46 @@ pub fn load_dataset(state: &mut WorkbenchState, bridge: &mut ViewportBridge, pat
     }
 }
 
-/// Working directory for cross-probe artifacts: `<sheet dir>/.work/rustschem/<leaf>`.
-fn cross_probe_dir(state: &WorkbenchState, leaf: &str) -> PathBuf {
-    dialog_start_dir(state)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".work")
-        .join("rustschem")
-        .join(leaf)
+/// Scratch directory for GUI background jobs (`lvs`, `adjoint`) under the OS temp dir so opening
+/// a sheet inside a read-only or version-controlled directory never pollutes it with `.work/`.
+fn cross_probe_dir(_state: &WorkbenchState, leaf: &str) -> PathBuf {
+    std::env::temp_dir()
+        .join("rustschem-work")
+        .join(format!("{}-{leaf}", std::process::id()))
 }
 
-/// Run `RustLVS` against `layout` and paint the crimson `LVS_*` back-annotation.
+/// Start `RustLVS` against `layout` on a worker thread; the crimson `LVS_*`
+/// back-annotation is applied by [`poll_background`] when it finishes, so the
+/// window never freezes on a long LVS run.
 pub fn run_lvs_overlay(state: &mut WorkbenchState, bridge: &mut ViewportBridge, layout: &Path) {
     let pdk = infer_sheet_pdk(state.active_sheet());
     let work = cross_probe_dir(state, "lvs");
-    let result = run_rustlvs_and_back_annotate(
-        state.active_sheet(),
-        &state.symbols,
-        layout,
-        pdk,
-        None,
-        &work,
-    );
-    match result {
-        Ok(report) => {
-            let verdict = if report.matched {
-                "CLEAN".to_owned()
-            } else {
-                format!("{} mismatch(es)", report.mismatches.len())
-            };
-            log(
-                state,
-                format!(
-                    "[lvs] RustLVS {} top `{}` vs {}: {verdict} (CDL {})",
-                    report.pdk,
-                    report.top,
-                    layout.display(),
-                    report.cdl_path.display()
-                ),
-            );
-            for m in &report.mismatches {
-                let at = m.location.map_or_else(String::new, |p| {
-                    format!(
-                        " @ ({:.1}G, {:.1}G)",
-                        p.x as f64 / GRID_STEP_MGU as f64,
-                        p.y as f64 / GRID_STEP_MGU as f64
-                    )
-                });
-                log(state, format!("[lvs]   {}: {}{at}", m.kind, m.message));
+    let sheet = state.active_sheet().clone();
+    let symbols = state.symbols.clone();
+    let layout_path = layout.to_owned();
+    let spawned = state
+        .jobs
+        .spawn(JobKind::Lvs, bridge.wakeup.clone(), move || {
+            let result =
+                run_rustlvs_and_back_annotate(&sheet, &symbols, &layout_path, pdk, None, &work)
+                    .map(Box::new)
+                    .map_err(|e| e.to_string());
+            JobOutcome::Lvs {
+                layout: layout_path,
+                result,
             }
-            if let Some(first) = report
-                .mismatches
-                .iter()
-                .find_map(|m| m.schematic_refdes.clone())
-            {
-                state.selected_refdes = Some(first);
-            }
-            state.status_banner = format!("LVS {verdict}");
-            bridge.cross_probe_overlay = Some(report.overlay);
-            state.scene_dirty = true;
-            state.redraw_needed = true;
+        });
+    match spawned {
+        Ok(()) => {
+            state.status_banner = format!("RustLVS running against {}...", file_label(layout));
+            log(state, format!("[lvs] started against {}", layout.display()));
         }
         Err(e) => {
-            state.status_banner = format!("LVS failed: {e}");
-            log(state, format!("[lvs] failed: {e}"));
+            state.status_banner = format!("LVS: {e}");
+            log(state, format!("[lvs] not started: {e}"));
         }
     }
+    state.redraw_needed = true;
 }
 
 /// Parse a SPEF file and paint per-net `Cpar / Rpar` badges.
@@ -671,19 +1152,30 @@ pub fn apply_spef_overlay(state: &mut WorkbenchState, bridge: &mut ViewportBridg
     }
 }
 
-/// Output path of the RustLayout cross-probe focus file
-/// (`$RUSTSCHEM_LAYOUT_FOCUS`, else `<sheet dir>/.work/rustschem/cross_probe/layout_focus.json`).
+/// Shared cross-probe focus file: the `--watch-focus` file when watching (bidirectional link),
+/// else `$RUSTSCHEM_LAYOUT_FOCUS`, else `<temp dir>/rustschem-cross-probe/layout_focus.json`.
 #[must_use]
 pub fn layout_focus_path(state: &WorkbenchState) -> PathBuf {
+    if let Some(bus) = &state.focus_bus {
+        return bus.clone();
+    }
     std::env::var_os("RUSTSCHEM_LAYOUT_FOCUS")
         .filter(|v| !v.is_empty())
         .map_or_else(
-            || cross_probe_dir(state, "cross_probe").join("layout_focus.json"),
+            || {
+                std::env::temp_dir()
+                    .join("rustschem-cross-probe")
+                    .join("layout_focus.json")
+            },
             PathBuf::from,
         )
 }
 
-/// Write a RustLayout-compatible focus payload for the selected device and/or net.
+/// Publish a semantic `rusteda.focus.v1` cross-probe for the selected device and/or net.
+///
+/// The message names the instance path / net of the active sheet (never schematic coordinates
+/// as layout DBU); its `hint` is tagged `schematic:<sheet>`. The schematic-space highlight is
+/// shown locally, and our own message read back from a shared `--watch-focus` file is ignored.
 pub fn focus_layout(state: &mut WorkbenchState) {
     let refdes = state.selected_refdes.clone();
     let net = state.selected_net.clone();
@@ -691,29 +1183,43 @@ pub fn focus_layout(state: &mut WorkbenchState) {
         state.status_banner = "Focus Layout: select a device or a net first".to_owned();
         return;
     }
-    let focus = focus_for_schematic_item_with(
+    let (mut msg, overlay) = schematic_focus_message(
         state.active_sheet(),
         &state.symbols,
         refdes.as_deref(),
         net.as_deref(),
     );
+    if msg.targets.is_empty() {
+        state.status_banner = overlay
+            .message
+            .unwrap_or_else(|| "Focus Layout: nothing to focus".to_owned());
+        return;
+    }
     let path = layout_focus_path(state);
-    match write_focus_file(&path, &focus) {
+    if let Some(sheet) = &state.mixed_sheet {
+        for target in &mut msg.targets {
+            if let Some(i) = sheet.instances.iter().find(|i| {
+                target.path.as_deref().map(|p| p.trim_start_matches('/')) == Some(i.refdes.as_str())
+            }) {
+                target.uid = Some(i.uid.clone());
+            }
+        }
+    }
+    match state.focus_session.publish(&path, &mut msg) {
         Ok(()) => {
             log(
                 state,
                 format!(
-                    "[xprobe] RustLayout focus -> {} ({} highlights, layers {})",
+                    "[xprobe] rusteda.focus.v1 #{} -> {} ({}; layers {})",
+                    msg.seq,
                     path.display(),
-                    focus.highlights.len(),
-                    focus.layers.join(" ")
+                    msg.describe_targets(),
+                    msg.layers.join(" ")
                 ),
             );
-            state.status_banner = focus
-                .message
-                .clone()
-                .unwrap_or_else(|| "Layout focus written".to_owned());
-            state.focus_state = Some(focus);
+            state.status_banner =
+                format!("\u{2192} layout #{}: {}", msg.seq, msg.describe_targets());
+            state.focus_state = Some(overlay);
             state.redraw_needed = true;
         }
         Err(e) => {
@@ -843,7 +1349,9 @@ const CMD: &str = "Cmd";
 #[cfg(not(target_os = "macos"))]
 const CMD: &str = "Ctrl";
 
-fn draw_toolbar(
+/// Slim header row: brand, hierarchy breadcrumbs, cross-probe actions, theme,
+/// keymap, Reset Layout, and Credits.
+fn draw_header(
     ui: &mut Ui,
     ctx: &egui::Context,
     state: &mut WorkbenchState,
@@ -851,199 +1359,9 @@ fn draw_toolbar(
     dock: &mut DockState<DockTab>,
 ) {
     let pal = state.theme.ui_palette();
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.label(RichText::new("RustSchem").strong().color(pal.ink));
         ui.separator();
-        if ui
-            .button("Open...")
-            .on_hover_text(format!("Open a .rschem sheet ({CMD}+O)"))
-            .clicked()
-        {
-            bridge.push_action(HostAction::OpenDialog);
-        }
-        if ui
-            .button("Save")
-            .on_hover_text(format!("Save ({CMD}+S)"))
-            .clicked()
-        {
-            bridge.push_action(HostAction::Save);
-        }
-        if ui
-            .button("Save As...")
-            .on_hover_text(format!("Save as ({CMD}+Shift+S)"))
-            .clicked()
-        {
-            bridge.push_action(HostAction::SaveAsDialog);
-        }
-        if ui
-            .button("Export SVG/PDF")
-            .on_hover_text(format!("Publication vector export ({CMD}+E)"))
-            .clicked()
-        {
-            bridge.push_action(HostAction::ExportDialog);
-        }
-        ui.separator();
-
-        let tool_kind = ToolKind::of(&state.tool);
-        if ui
-            .selectable_label(tool_kind == ToolKind::Select, "Select (Esc)")
-            .clicked()
-        {
-            dispatch_action(state, bridge, KeymapAction::ToolSelect);
-        }
-        if ui
-            .selectable_label(tool_kind == ToolKind::Wire, "Wire (W)")
-            .on_hover_text("Smart Manhattan wiring with pin snap; Space flips the elbow")
-            .clicked()
-        {
-            dispatch_action(state, bridge, KeymapAction::ToolWire);
-        }
-        if ui
-            .selectable_label(
-                tool_kind == ToolKind::Place || state.quick_place_open,
-                "Quick-Place (A)",
-            )
-            .on_hover_text(format!("Fuzzy symbol search (A or {CMD}+K)"))
-            .clicked()
-        {
-            dispatch_action(state, bridge, KeymapAction::QuickPlace);
-        }
-        if ui
-            .selectable_label(tool_kind == ToolKind::Move, "Move (M)")
-            .on_hover_text("Rubber-band move of the selected instance")
-            .clicked()
-        {
-            dispatch_action(state, bridge, KeymapAction::ToolMove);
-        }
-        if ui
-            .button("Auto-Layout")
-            .on_hover_text("Symmetry-aware Razavi placement + Manhattan A* routing (undoable)")
-            .clicked()
-        {
-            run_auto_layout(state, bridge);
-        }
-        if ui
-            .selectable_label(tool_kind == ToolKind::Probe, "Probe")
-            .on_hover_text(
-                "Click a wire to plot v(net), a pin to plot i(inst.pin), a device for its OP",
-            )
-            .clicked()
-        {
-            state.tool = ToolMode::Probe;
-            state.redraw_needed = true;
-        }
-        ui.separator();
-
-        if ui
-            .button("Focus Layout")
-            .on_hover_text("Write a RustLayout cross-probe focus for the selected device / net")
-            .clicked()
-        {
-            focus_layout(state);
-        }
-        if ui
-            .button("LVS Overlay")
-            .on_hover_text("Run RustLVS against a layout netlist and mark mismatches in crimson")
-            .clicked()
-        {
-            bridge.push_action(HostAction::LvsLayoutDialog);
-        }
-        if ui
-            .button("SPEF Overlay")
-            .on_hover_text("Annotate RustRCX SPEF parasitics (Cpar / Rpar) per net")
-            .clicked()
-        {
-            bridge.push_action(HostAction::SpefDialog);
-        }
-        if (bridge.cross_probe_overlay.is_some() || state.focus_state.is_some())
-            && ui
-                .small_button("Clear Cross-probe")
-                .on_hover_text("Remove LVS / SPEF / layout-focus annotations")
-                .clicked()
-        {
-            bridge.cross_probe_overlay = None;
-            state.focus_state = None;
-            state.redraw_needed = true;
-        }
-        ui.separator();
-
-        if ui
-            .button("Run ERC")
-            .on_hover_text("Live 12-rule electrical rule check")
-            .clicked()
-        {
-            dispatch_action(state, bridge, KeymapAction::RunErc);
-        }
-        let running = state.tuner.status == TunerStatus::Running;
-        if ui
-            .add_enabled(!running, egui::Button::new("Run Sim (RustSpice)"))
-            .on_hover_text("Asynchronous RustSpice operating point; the UI never blocks")
-            .clicked()
-        {
-            dispatch_action(state, bridge, KeymapAction::RunSim);
-        }
-        if running {
-            ui.spinner();
-        }
-        if ui
-            .toggle_value(&mut state.show_op_overlay, "OP Badges")
-            .changed()
-        {
-            state.scene_dirty = true;
-            state.redraw_needed = true;
-        }
-        if ui
-            .toggle_value(&mut state.show_adjoint_overlay, "Adjoint")
-            .changed()
-        {
-            state.scene_dirty = true;
-            state.redraw_needed = true;
-        }
-        ui.separator();
-
-        let mut theme = state.theme;
-        egui::ComboBox::from_id_salt("rustschem-theme")
-            .selected_text(theme.display_name())
-            .width(140.0)
-            .show_ui(ui, |ui| {
-                for preset in UiThemePreset::ALL {
-                    ui.selectable_value(&mut theme, preset, preset.display_name());
-                }
-            });
-        if theme != state.theme {
-            set_theme(ctx, state, bridge, theme);
-        }
-
-        let mut keymap = state.keymap;
-        egui::ComboBox::from_id_salt("rustschem-keymap")
-            .selected_text(keymap_label(keymap))
-            .width(120.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut keymap, KeymapProfile::Modern, "Modern");
-                ui.selectable_value(
-                    &mut keymap,
-                    KeymapProfile::XschemVirtuoso,
-                    "xschem/Virtuoso",
-                );
-            });
-        if keymap != state.keymap {
-            state.keymap = keymap;
-            log(
-                state,
-                format!("[ui] keymap -> {}", keymap_label(state.keymap)),
-            );
-        }
-        if ui
-            .small_button("Reset Layout")
-            .on_hover_text("Restore the default dock layout")
-            .clicked()
-        {
-            *dock = default_dock_state();
-        }
-    });
-
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
         ui.label(RichText::new("Hierarchy").small().color(pal.ink_muted));
         let path = state.breadcrumb_path();
         let last = path.len().saturating_sub(1);
@@ -1079,16 +1397,314 @@ fn draw_toolbar(
             bridge.fit_pending = true;
             log(state, format!("[hier] popped to {}", path[i]));
         }
+        // Right-to-left: the first widget added is the rightmost one.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
-                .button("Credits")
+                .small_button("Credits")
                 .on_hover_text("Clean-room statement and acknowledgments")
                 .clicked()
             {
                 state.show_credits_modal = true;
+                state.quick_place_open = false;
+                state.redraw_needed = true;
+            }
+            if ui
+                .small_button("Reset Layout")
+                .on_hover_text("Restore the default dock layout")
+                .clicked()
+            {
+                *dock = default_dock_state();
+            }
+            let mut keymap = state.keymap;
+            egui::ComboBox::from_id_salt("rustschem-keymap")
+                .selected_text(keymap_label(keymap))
+                .width(112.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut keymap, KeymapProfile::Modern, "Modern");
+                    ui.selectable_value(
+                        &mut keymap,
+                        KeymapProfile::XschemVirtuoso,
+                        "xschem/Virtuoso",
+                    );
+                });
+            if keymap != state.keymap {
+                state.keymap = keymap;
+                log(
+                    state,
+                    format!("[ui] keymap -> {}", keymap_label(state.keymap)),
+                );
+            }
+            let mut theme = state.theme;
+            egui::ComboBox::from_id_salt("rustschem-theme")
+                .selected_text(theme.display_name())
+                .width(128.0)
+                .show_ui(ui, |ui| {
+                    for preset in UiThemePreset::ALL {
+                        ui.selectable_value(&mut theme, preset, preset.display_name());
+                    }
+                });
+            if theme != state.theme {
+                set_theme(ctx, state, bridge, theme);
+            }
+            ui.separator();
+            if (bridge.cross_probe_overlay.is_some() || state.focus_state.is_some())
+                && ui
+                    .small_button("Clear")
+                    .on_hover_text("Remove LVS / SPEF / layout-focus annotations")
+                    .clicked()
+            {
+                bridge.cross_probe_overlay = None;
+                state.focus_state = None;
+                state.redraw_needed = true;
+            }
+            if ui
+                .button("SPEF Overlay")
+                .on_hover_text("Annotate RustRCX SPEF parasitics (Cpar / Rpar) per net")
+                .clicked()
+            {
+                bridge.push_action(HostAction::SpefDialog);
+            }
+            let lvs_running = state.jobs.is_running(JobKind::Lvs);
+            if lvs_running {
+                ui.spinner();
+            }
+            if ui
+                .add_enabled(!lvs_running, egui::Button::new("LVS Overlay"))
+                .on_hover_text(
+                    "Run RustLVS (in the background) against a layout netlist and mark \
+                     mismatches in crimson",
+                )
+                .clicked()
+            {
+                bridge.push_action(HostAction::LvsLayoutDialog);
+            }
+            if ui
+                .button("Focus Layout")
+                .on_hover_text(
+                    "Publish a semantic rusteda.focus.v1 cross-probe (instance path / net) for \
+                     the selected device / net to RustLayout",
+                )
+                .clicked()
+            {
+                focus_layout(state);
             }
         });
     });
+}
+
+/// Main one-row toolbar: file, history, tools (with keymap-derived shortcut
+/// hints), layout, and simulation actions.
+fn draw_toolbar(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
+    let row = ui.horizontal_wrapped(|ui| {
+        if ui
+            .button("Open...")
+            .on_hover_text(format!(
+                "Open a .rschem sheet, xschem/Qucs-S .sch, or SPICE .sp/.cir/.cdl netlist ({CMD}+O)"
+            ))
+            .clicked()
+        {
+            bridge.push_action(HostAction::OpenDialog);
+        }
+        if ui
+            .button("Save")
+            .on_hover_text(format!("Save ({CMD}+S)"))
+            .clicked()
+        {
+            bridge.push_action(HostAction::Save);
+        }
+        let export_hint = match state.keymap {
+            KeymapProfile::Modern => format!("{CMD}+E"),
+            KeymapProfile::XschemVirtuoso => format!("{CMD}+Shift+E"),
+        };
+        ui.menu_button("File", |ui| {
+            if ui.button(format!("Open...  ({CMD}+O)")).clicked() {
+                bridge.push_action(HostAction::OpenDialog);
+                ui.close();
+            }
+            if ui.button(format!("Save  ({CMD}+S)")).clicked() {
+                bridge.push_action(HostAction::Save);
+                ui.close();
+            }
+            if ui.button(format!("Save As...  ({CMD}+Shift+S)")).clicked() {
+                bridge.push_action(HostAction::SaveAsDialog);
+                ui.close();
+            }
+            if ui
+                .button(format!("Export SVG/PDF...  ({export_hint})"))
+                .clicked()
+            {
+                bridge.push_action(HostAction::ExportDialog);
+                ui.close();
+            }
+            if ui.button("Load Dataset...").clicked() {
+                bridge.push_action(HostAction::LoadDatasetDialog);
+                ui.close();
+            }
+        });
+        ui.separator();
+        let undo_tip = state.with_hint("Undo the last edit", KeymapAction::Undo);
+        if ui
+            .add_enabled(state.tx_log.can_undo(), egui::Button::new("Undo"))
+            .on_hover_text(undo_tip)
+            .clicked()
+        {
+            dispatch_action(state, bridge, KeymapAction::Undo);
+        }
+        let redo_tip = state.with_hint("Redo", KeymapAction::Redo);
+        if ui
+            .add_enabled(state.tx_log.can_redo(), egui::Button::new("Redo"))
+            .on_hover_text(redo_tip)
+            .clicked()
+        {
+            dispatch_action(state, bridge, KeymapAction::Redo);
+        }
+        ui.separator();
+
+        let tool_kind = ToolKind::of(&state.tool);
+        let tools = [
+            (
+                ToolKind::Select,
+                "Select",
+                KeymapAction::ToolSelect,
+                "Select devices or wires; drag a device to rubber-band move it",
+            ),
+            (
+                ToolKind::Wire,
+                "Wire",
+                KeymapAction::ToolWire,
+                "Smart Manhattan wiring with pin snap; Space flips the elbow",
+            ),
+            (
+                ToolKind::Place,
+                "Place",
+                KeymapAction::QuickPlace,
+                "Quick Place: fuzzy symbol search",
+            ),
+            (
+                ToolKind::Label,
+                "Label",
+                KeymapAction::ToolLabel,
+                "Name a net: click a pin or wire to attach a net label",
+            ),
+            (
+                ToolKind::Port,
+                "Port",
+                KeymapAction::ToolPort,
+                "Add a hierarchical port (Input / Output / InOut)",
+            ),
+            (
+                ToolKind::Move,
+                "Move",
+                KeymapAction::ToolMove,
+                "Rubber-band move of the selected instance",
+            ),
+        ];
+        for (kind, label, action, tip) in tools {
+            let active = tool_kind == kind || (kind == ToolKind::Place && state.quick_place_open);
+            if ui
+                .selectable_label(active, state.with_hint(label, action))
+                .on_hover_text(tip)
+                .clicked()
+            {
+                dispatch_action(state, bridge, action);
+            }
+        }
+        if ui
+            .selectable_label(tool_kind == ToolKind::Probe, "Probe")
+            .on_hover_text(
+                "Click a wire to plot v(net), a pin to plot i(inst.pin), a device for its OP",
+            )
+            .clicked()
+        {
+            state.tool = ToolMode::Probe;
+            state.redraw_needed = true;
+        }
+        ui.separator();
+        if ui
+            .button("Auto-Layout")
+            .on_hover_text("Symmetry-aware Razavi placement + Manhattan A* routing (undoable)")
+            .clicked()
+        {
+            run_auto_layout(state, bridge);
+        }
+        ui.separator();
+
+        if ui
+            .button("Run ERC")
+            .on_hover_text(
+                state.with_hint("Live 12-rule electrical rule check", KeymapAction::RunErc),
+            )
+            .clicked()
+        {
+            dispatch_action(state, bridge, KeymapAction::RunErc);
+        }
+        let running =
+            state.tuner.status == TunerStatus::Running || state.jobs.is_running(JobKind::Ams);
+        let mixed = state.mixed_sheet.is_some();
+        if mixed {
+            egui::ComboBox::from_id_salt("sim-config")
+                .selected_text(&state.sim_config)
+                .show_ui(ui, |ui| {
+                    for name in ["functional", "transistor", "timed", "extracted"] {
+                        ui.selectable_value(&mut state.sim_config, name.into(), name);
+                    }
+                });
+        }
+        if ui
+            .add_enabled(
+                !running,
+                egui::Button::new(if mixed {
+                    "Run Sim (rusteda-ams)"
+                } else {
+                    "Run Sim (RustSpice)"
+                }),
+            )
+            .on_hover_text(state.with_hint(
+                "Run every enabled analysis in the background; results feed the OP badges, \
+                 Inspector, and Plot dock",
+                KeymapAction::RunSim,
+            ))
+            .clicked()
+        {
+            dispatch_action(state, bridge, KeymapAction::RunSim);
+        }
+        if running {
+            ui.spinner();
+        }
+        let adjoint_running = state.jobs.is_running(JobKind::Adjoint);
+        let adjoint_tip = adjoint_target(state).map_or_else(
+            || "DC adjoint sensitivities: select a net (or add an output port) first".to_owned(),
+            |t| format!("DC adjoint sensitivities dv({t})/dp in the background"),
+        );
+        if ui
+            .add_enabled(!adjoint_running, egui::Button::new("Run Adjoint"))
+            .on_hover_text(adjoint_tip)
+            .clicked()
+        {
+            run_adjoint(state, bridge);
+        }
+        if adjoint_running {
+            ui.spinner();
+        }
+        ui.separator();
+        if ui
+            .toggle_value(&mut state.show_op_overlay, "OP Badges")
+            .on_hover_text("Show operating-point node voltages and device badges")
+            .changed()
+        {
+            state.scene_dirty = true;
+            state.redraw_needed = true;
+        }
+        if ui
+            .toggle_value(&mut state.show_adjoint_overlay, "Adjoint Badges")
+            .on_hover_text("Show the last Run Adjoint sensitivities on the devices")
+            .changed()
+        {
+            state.scene_dirty = true;
+            state.redraw_needed = true;
+        }
+    });
+    bridge.toolbar_row_height = row.response.rect.height();
 }
 
 fn set_theme(
@@ -1117,6 +1733,8 @@ enum ToolKind {
     Select,
     Wire,
     Place,
+    Label,
+    Port,
     Move,
     Probe,
 }
@@ -1127,6 +1745,8 @@ impl ToolKind {
             ToolMode::Select => Self::Select,
             ToolMode::Wire { .. } => Self::Wire,
             ToolMode::Place { .. } => Self::Place,
+            ToolMode::Label { .. } => Self::Label,
+            ToolMode::Port { .. } => Self::Port,
             ToolMode::Move { .. } => Self::Move,
             ToolMode::Probe => Self::Probe,
         }
@@ -1146,7 +1766,15 @@ fn tool_label(tool: &ToolMode) -> String {
         ToolMode::Place { symbol_id, .. } => format!("Place {symbol_id}"),
         ToolMode::Move { refdes, .. } => format!("Move {refdes}"),
         ToolMode::Probe => "Probe".to_owned(),
+        ToolMode::Label { name, .. } => format!("Label `{name}`"),
+        ToolMode::Port { name, direction } => format!("Port `{name}` ({direction:?})"),
     }
+}
+
+/// Status-bar / ERC badge fill: neutral emerald at zero, red / amber only when > 0.
+#[must_use]
+pub fn count_badge_fill(count: usize, alarm: Color32, pal: &UiPalette) -> Color32 {
+    if count > 0 { alarm } else { pal.success }
 }
 
 fn draw_status_bar(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
@@ -1180,10 +1808,19 @@ fn draw_status_bar(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
             pal.ink_muted,
         ));
         ui.separator();
-        badge(ui, &format!("{errors} E"), pal.error, pal.on_accent);
-        badge(ui, &format!("{warnings} W"), pal.warning, pal.on_accent);
+        badge(
+            ui,
+            &format!("{errors} E"),
+            count_badge_fill(errors, pal.error, &pal),
+            pal.on_accent,
+        );
+        badge(
+            ui,
+            &format!("{warnings} W"),
+            count_badge_fill(warnings, pal.warning, &pal),
+            pal.on_accent,
+        );
         ui.separator();
-        ui.label(small(state.status_banner.clone(), pal.ink));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !bridge.gpu_info.is_empty() {
                 ui.label(small(
@@ -1204,6 +1841,13 @@ fn draw_status_bar(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
                     .monospace(),
                 );
             }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let banner = state.status_banner.replace('\n', " ");
+                let resp = ui.add(egui::Label::new(small(banner.clone(), pal.ink)).truncate());
+                if !banner.is_empty() {
+                    resp.on_hover_text(banner);
+                }
+            });
         });
     });
 }
@@ -1271,6 +1915,12 @@ fn badge(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) {
 fn handle_shortcuts(ctx: &egui::Context, state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
     let cmd = Modifiers::COMMAND;
     let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    // xschem / Virtuoso bind Cmd+E to "pop hierarchy"; Export moves to
+    // Cmd+Shift+E there so the keymap's own binding is reachable.
+    let export_mods = match state.keymap {
+        KeymapProfile::Modern => cmd,
+        KeymapProfile::XschemVirtuoso => cmd_shift,
+    };
     let mut toggle_quick_place = false;
     ctx.input_mut(|i| {
         if i.consume_key(cmd_shift, Key::S) {
@@ -1279,7 +1929,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut WorkbenchState, bridge: &mu
             bridge.push_action(HostAction::Save);
         } else if i.consume_key(cmd, Key::O) {
             bridge.push_action(HostAction::OpenDialog);
-        } else if i.consume_key(cmd, Key::E) {
+        } else if i.consume_key(export_mods, Key::E) {
             bridge.push_action(HostAction::ExportDialog);
         } else if i.consume_key(cmd, Key::Q) {
             bridge.push_action(HostAction::Quit);
@@ -1289,6 +1939,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut WorkbenchState, bridge: &mu
     });
     if toggle_quick_place {
         state.quick_place_open = !state.quick_place_open;
+        if state.quick_place_open {
+            state.show_credits_modal = false;
+        }
         state.quick_place_query.clear();
         bridge.quick_place_index = 0;
         state.redraw_needed = true;
@@ -1298,6 +1951,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut WorkbenchState, bridge: &mu
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             state.quick_place_open = false;
             state.show_credits_modal = false;
+            if matches!(state.tool, ToolMode::Label { .. } | ToolMode::Port { .. }) {
+                state.tool = ToolMode::Select;
+            }
+            state.redraw_needed = true;
         }
         return;
     }
@@ -1324,6 +1981,51 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut WorkbenchState, bridge: &mu
             dispatch_action(state, bridge, KeymapAction::ToolSelect);
         }
     }
+
+    // Cmd/Ctrl+C and Cmd/Ctrl+V arrive as clipboard events, not key presses.
+    let clipboard_events: Vec<egui::Event> = ctx.input(|i| {
+        i.events
+            .iter()
+            .filter(|e| matches!(e, egui::Event::Copy | egui::Event::Paste(_)))
+            .cloned()
+            .collect()
+    });
+    for event in clipboard_events {
+        match event {
+            egui::Event::Copy if state.selected_refdes.is_some() => match state.copy_selection() {
+                Ok(text) => {
+                    ctx.copy_text(text);
+                    let line = state.status_banner.clone();
+                    log(state, format!("[edit] {line}"));
+                }
+                Err(e) => state.status_banner = format!("Copy failed: {e}"),
+            },
+            egui::Event::Paste(text) => {
+                let r = state.paste_clipboard(Some(&text), bridge.cursor_world);
+                report_paste(state, bridge, r);
+            }
+            _ => {}
+        }
+        state.redraw_needed = true;
+    }
+}
+
+fn report_paste(
+    state: &mut WorkbenchState,
+    bridge: &mut ViewportBridge,
+    result: SchemResult<Vec<String>>,
+) {
+    match result {
+        Ok(names) => {
+            bridge.param_owner = None;
+            bridge.rev_cache = None;
+            log(state, format!("[edit] pasted {}", names.join(", ")));
+        }
+        Err(e) => {
+            state.status_banner = format!("Paste failed: {e}");
+            log(state, format!("[edit] paste failed: {e}"));
+        }
+    }
 }
 
 /// Execute one editor action (shared by keyboard shortcuts and toolbar buttons).
@@ -1348,8 +2050,25 @@ pub fn dispatch_action(
         }
         KeymapAction::QuickPlace => {
             state.quick_place_open = true;
+            state.show_credits_modal = false;
             state.quick_place_query.clear();
             bridge.quick_place_index = 0;
+        }
+        KeymapAction::ToolLabel => {
+            state.quick_place_open = false;
+            state.begin_label_tool();
+            bridge.focus_connector_name = true;
+            state.status_banner =
+                "Label: type a net name, then click a pin or wire to attach it (Esc done)"
+                    .to_owned();
+        }
+        KeymapAction::ToolPort => {
+            state.quick_place_open = false;
+            state.begin_port_tool();
+            bridge.focus_connector_name = true;
+            state.status_banner =
+                "Port: type a name and pick a direction, then click a pin or wire (Esc done)"
+                    .to_owned();
         }
         KeymapAction::ToolMove => {
             let anchor = state.selected_refdes.as_deref().and_then(|r| {
@@ -1384,6 +2103,10 @@ pub fn dispatch_action(
                 let r = state.flip_selected();
                 report_edit(state, bridge, r, "flip");
             }
+        }
+        KeymapAction::Duplicate => {
+            let r = state.duplicate_selected();
+            report_paste(state, bridge, r);
         }
         KeymapAction::FlipWireElbow => {
             if let ToolMode::Wire { elbow_flipped, .. } = &mut state.tool {
@@ -1430,6 +2153,9 @@ pub fn dispatch_action(
             if state.selected_refdes.is_some() {
                 let r = state.delete_selected();
                 report_edit(state, bridge, r, "delete");
+            } else if state.selected_wire.is_some() {
+                let r = state.delete_selected();
+                report_edit(state, bridge, r, "delete wire");
             }
         }
     }
@@ -1488,22 +2214,83 @@ fn fit_view(state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
 }
 
 fn run_sim(state: &mut WorkbenchState, bridge: &ViewportBridge) {
+    if let Some(sheet) = &state.mixed_sheet {
+        let Some(path) = state.current_file.clone() else {
+            return;
+        };
+        let Ok(revision) = sheet.revision_sha256() else {
+            return;
+        };
+        let config = state.sim_config.clone();
+        let req = rustschem_sim::SimRequest {
+            backend: "auto".into(),
+            work_dir: cross_probe_dir(state, "ams"),
+            ..Default::default()
+        };
+        state.status_banner =
+            match state
+                .jobs
+                .spawn(JobKind::Ams, bridge.wakeup.clone(), move || {
+                    let result = SimulationBus::new()
+                        .run_mixed(&path, &config, &req, &Default::default())
+                        .map(|ds| Box::new(ds.analog))
+                        .map_err(|e| e.to_string());
+                    JobOutcome::Ams {
+                        path,
+                        revision,
+                        result,
+                    }
+                }) {
+                Ok(()) => "Running rusteda-ams…".into(),
+                Err(e) => e,
+            };
+        return;
+    }
     if state.tuner.params.is_empty() {
         state.tuner.populate_from_sheet(&state.db);
+    }
+    // Relative EM `source` / `ports` paths resolve against the sheet's own directory.
+    if state.current_file.is_some() {
+        state.tuner.set_sheet_path(state.current_file.as_deref());
     }
     let wake = bridge.wakeup_callback();
     state
         .tuner
         .trigger_async_run(&state.db, &state.symbols, wake);
-    state.status_banner = "RustSpice operating point running in the background...".to_owned();
-    log(
-        state,
-        format!(
-            "[sim] RustSpice OP run #{} queued ({} tunable params)",
-            state.tuner.generation,
-            state.tuner.params.len()
-        ),
-    );
+    if state.tuner.status == TunerStatus::Running {
+        state.status_banner = SIM_RUNNING_BANNER.to_owned();
+        let em_blocks = em_block_count(&state.db);
+        let em = if em_blocks == 0 {
+            String::new()
+        } else if state.tuner.with_em {
+            format!(
+                ", EM co-sim: {em_blocks} RustEMS block(s), cache {}",
+                state.tuner.em_cache_dir().display()
+            )
+        } else {
+            format!(", EM co-sim off: {em_blocks} EM block(s) use ideal models")
+        };
+        log(
+            state,
+            format!(
+                "[sim] RustSpice run queued ({} tunable params{}{em})",
+                state.tuner.params.len(),
+                if state.db.pdk.is_some() {
+                    ", PDK model libraries included"
+                } else {
+                    ""
+                }
+            ),
+        );
+    } else {
+        let message = state
+            .tuner
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "could not start the simulation worker".to_owned());
+        state.status_banner = format!("Simulation failed: {}", summarize_message(&message, 160));
+        log_error_lines(state, "[sim]", "RustSpice run not started", &message);
+    }
 }
 
 fn run_auto_layout(state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
@@ -1698,6 +2485,25 @@ fn hit_wire_net(sheet: &SchematicDb, p: PointI64, tol: f64) -> Option<String> {
         .find_map(|(_, w)| w.net_hint.clone())
 }
 
+/// Nearest wire segment (exact endpoints) within `tol` world units of `p`.
+fn hit_wire_segment(sheet: &SchematicDb, p: PointI64, tol: f64) -> Option<(PointI64, PointI64)> {
+    let pf = [p.x as f64, p.y as f64];
+    sheet
+        .wires
+        .iter()
+        .map(|(_, w)| {
+            let d = segment_distance(
+                pf,
+                [w.p0.x as f64, w.p0.y as f64],
+                [w.p1.x as f64, w.p1.y as f64],
+            );
+            (d, (w.p0, w.p1))
+        })
+        .filter(|(d, _)| *d <= tol)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, seg)| seg)
+}
+
 /// What a click-to-probe landed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ProbeHit {
@@ -1785,9 +2591,227 @@ fn add_probe(plot: &mut PlotPanelState, hit: &ProbeHit) -> String {
     }
 }
 
+/// Result of a dataset-aware click-to-probe ([`probe_canvas_point_resolved`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProbeOutcome {
+    /// Trace added to the Plot dock (`None` when nothing plottable could be probed).
+    pub expr: Option<String>,
+    /// Net the clicked wire / label / pin is on (when known).
+    pub net: Option<String>,
+    /// Console readout lines (`[probe] ...`): values, fallbacks, and why.
+    pub notes: Vec<String>,
+}
+
+/// Pin names that denote the negative terminal of a two-terminal branch element.
+fn is_negative_pin(pin: &str) -> bool {
+    matches!(
+        pin.to_ascii_lowercase().as_str(),
+        "n" | "-" | "neg" | "minus" | "m" | "2" | "b"
+    )
+}
+
+/// Voltage sources and inductors carry a simulator branch current `i(<refdes>)`.
+fn is_branch_device(state: &WorkbenchState, refdes: &str) -> bool {
+    if refdes.starts_with(['V', 'v', 'L', 'l']) {
+        return true;
+    }
+    let sheet = state.active_sheet();
+    sheet
+        .find_instance(refdes)
+        .and_then(|id| sheet.instances.get(id))
+        .is_some_and(|inst| {
+            let sym = inst.symbol.to_ascii_lowercase();
+            ["vdc", "vsrc", "vsource", "vpulse", "vsin", "vac", "ind"]
+                .iter()
+                .any(|k| sym.contains(k))
+        })
+}
+
+/// Schematic net of `refdes.pin` (connectivity graph, then the semantic `pin_nets` hint).
+fn pin_net(state: &WorkbenchState, refdes: &str, pin: &str) -> Option<String> {
+    let sheet = state.active_sheet();
+    if let Ok(graph) = extract_sheet_connectivity(sheet, &state.symbols)
+        && let Some(name) = graph.pin_to_net.get(&(refdes.to_owned(), pin.to_owned()))
+    {
+        let named = graph.nets.get(name).and_then(|n| {
+            n.explicit_names
+                .first()
+                .or_else(|| n.port_names.first())
+                .cloned()
+        });
+        return Some(named.unwrap_or_else(|| name.clone()));
+    }
+    let id = sheet.find_instance(refdes)?;
+    sheet.instances.get(id)?.pin_nets.get(pin).cloned()
+}
+
+/// Operating-point voltage of `net` (case-insensitive node lookup).
+fn op_node_voltage(state: &WorkbenchState, net: &str) -> Option<f64> {
+    state.op_nodes.get(net).copied().or_else(|| {
+        state
+            .op_nodes
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(net))
+            .map(|(_, v)| *v)
+    })
+}
+
+/// Dataset plot block the Plot dock evaluates traces against.
+fn probe_plot_index(ds: &SimDataset, plot: &PlotPanelState) -> Option<usize> {
+    plot.selected_plot
+        .filter(|i| *i < ds.plots.len())
+        .or_else(|| select_plot_index(ds, plot.active_kind))
+}
+
+/// `true` when `expr` evaluates to a curve on block `index` of `ds`.
+fn trace_available(ds: &SimDataset, index: Option<usize>, expr: &str) -> bool {
+    let mut ctx = ExprContext::from_dataset(ds.clone());
+    ctx.active_plot = index.unwrap_or(0);
+    evaluate_with_fallback(expr, &ctx, &ExprEvalLimits::default()).is_ok()
+}
+
+/// DC value of `expr`: the operating-point block if there is one, else the first sample of
+/// the transient (its `t = 0` operating point).
+fn dc_value(ds: &SimDataset, expr: &str) -> Option<f64> {
+    let order = [PlotDomain::Point, PlotDomain::Time, PlotDomain::Sweep];
+    let mut ctx = ExprContext::from_dataset(ds.clone());
+    let limits = ExprEvalLimits::default();
+    for want in order {
+        for (i, p) in ds.plots.iter().enumerate() {
+            if plot_domain(p) != want {
+                continue;
+            }
+            ctx.active_plot = i;
+            match evaluate_with_fallback(expr, &ctx, &limits) {
+                Ok(ExprValue::ScalarReal(v)) if v.is_finite() => return Some(v),
+                Ok(ExprValue::VecReal { y, .. }) => {
+                    if let Some(v) = y.first().filter(|v| v.is_finite()) {
+                        return Some(*v);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Resolve a probe hit against the active dataset: branch currents of sources / inductors
+/// become `i(V)` (pin `+`) or `-i(V)` (pin `-`), terminal currents the simulator did not save
+/// fall back to the pin's net voltage `v(net)`, and every outcome is explained in `notes`.
+fn resolve_probe(state: &WorkbenchState, plot: &PlotPanelState, hit: &ProbeHit) -> ProbeOutcome {
+    let ds = state.last_dataset.as_ref();
+    match hit {
+        ProbeHit::Net(net) => {
+            let mut notes = Vec::new();
+            let v = op_node_voltage(state, net)
+                .or_else(|| ds.and_then(|ds| dc_value(ds, &format!("v({net})"))));
+            notes.push(format!("[probe] net {net}: {}", opt_eng(v, "V")));
+            ProbeOutcome {
+                expr: Some(format!("v({net})")),
+                net: Some(net.clone()),
+                notes,
+            }
+        }
+        ProbeHit::Pin { refdes, pin } => {
+            let net = pin_net(state, refdes, pin);
+            let raw = format!("i({refdes}.{pin})");
+            let Some(ds) = ds else {
+                // Pre-simulation: keep the terminal-current probe; Run Sim makes it plottable.
+                return ProbeOutcome {
+                    expr: Some(raw),
+                    net,
+                    notes: Vec::new(),
+                };
+            };
+            let index = probe_plot_index(ds, plot);
+            let mut notes = Vec::new();
+            let net_v = net.as_deref().and_then(|n| {
+                op_node_voltage(state, n).or_else(|| dc_value(ds, &format!("v({n})")))
+            });
+            let net_note = net.as_deref().map_or_else(String::new, |n| {
+                format!(", net {n} = {}", opt_eng(net_v, "V"))
+            });
+            if is_branch_device(state, refdes) {
+                let branch = format!("i({refdes})");
+                if trace_available(ds, index, &branch) {
+                    let expr = if is_negative_pin(pin) {
+                        format!("-{branch}")
+                    } else {
+                        branch
+                    };
+                    let i_dc = dc_value(ds, &expr);
+                    notes.push(format!(
+                        "[probe] {refdes}.{pin}: {expr} = {} (DC){net_note}",
+                        opt_eng(i_dc, "A")
+                    ));
+                    return ProbeOutcome {
+                        expr: Some(expr),
+                        net,
+                        notes,
+                    };
+                }
+            } else if trace_available(ds, index, &raw) {
+                let i_dc = dc_value(ds, &raw);
+                notes.push(format!(
+                    "[probe] {refdes}.{pin}: {raw} = {} (DC){net_note}",
+                    opt_eng(i_dc, "A")
+                ));
+                return ProbeOutcome {
+                    expr: Some(raw),
+                    net,
+                    notes,
+                };
+            }
+            match &net {
+                Some(n) => {
+                    notes.push(format!(
+                        "[probe] {raw} not saved by simulator; probing net voltage v({n}) = {}",
+                        opt_eng(net_v, "V")
+                    ));
+                    ProbeOutcome {
+                        expr: Some(format!("v({n})")),
+                        net,
+                        notes,
+                    }
+                }
+                None => {
+                    notes.push(format!(
+                        "[probe] {raw} not saved by simulator and {refdes}.{pin} is unconnected"
+                    ));
+                    ProbeOutcome {
+                        expr: None,
+                        net,
+                        notes,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Dataset-aware click-to-probe at `world_pt` (`mgu`, half-grid tolerance), as the Probe tool
+/// does: a wire / label / port adds `v(net)`; a voltage-source or inductor pin adds its branch
+/// current `i(V)` / `-i(V)`; a device terminal whose current the simulator did not save falls
+/// back to the pin's net voltage. Before any simulation, pins keep `i(inst.pin)`. Returns
+/// `None` when nothing probeable was hit.
+pub fn probe_canvas_point_resolved(
+    state: &WorkbenchState,
+    plot: &mut PlotPanelState,
+    world_pt: PointI64,
+) -> Option<ProbeOutcome> {
+    let hit = probe_hit(state, world_pt, GRID_STEP_MGU / 2)?;
+    let outcome = resolve_probe(state, plot, &hit);
+    if let Some(expr) = &outcome.expr {
+        plot.add_expression(expr);
+    }
+    Some(outcome)
+}
+
 /// Click-to-probe at world point `world_pt` (`mgu`, half-grid tolerance): a device pin adds the
 /// current probe `i(inst.pin)`, a wire / net label / port adds the voltage probe `v(net)` to the
 /// Plot dock traces. Returns the probe expression, or `None` when nothing probeable was hit.
+/// (Dataset-independent; the interactive Probe tool uses [`probe_canvas_point_resolved`].)
 pub fn probe_canvas_point(
     state: &WorkbenchState,
     plot: &mut PlotPanelState,
@@ -1922,7 +2946,10 @@ fn draw_canvas_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
     let cursor_world = hover.map(|h| map.to_world(h));
     let tol_mgu = (6.0 * f64::from(ppp) * map.vp.mgu_per_px).round() as i64;
     let snap_radius = (14.0 * f64::from(ppp) * map.vp.mgu_per_px).round() as i64;
-    let wire_mode = matches!(state.tool, ToolMode::Wire { .. });
+    let wire_mode = matches!(
+        state.tool,
+        ToolMode::Wire { .. } | ToolMode::Label { .. } | ToolMode::Port { .. }
+    );
     let pin_snap = match (cursor_world, wire_mode) {
         (Some(c), true) => nearest_pin(state, c, snap_radius),
         _ => None,
@@ -1935,20 +2962,28 @@ fn draw_canvas_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
     bridge.cursor_world = snapped;
 
     // ---- primary drag: rubber-band move (Select on an instance) or pan ----
+    let shift_held = ui.input(|i| i.modifiers.shift);
     if resp.drag_started_by(egui::PointerButton::Primary) {
         bridge.drag_move = None;
+        bridge.box_select = None;
         if matches!(state.tool, ToolMode::Select) {
             let start = resp.interact_pointer_pos().map(|p| map.to_world(p));
             if let Some(w) = start {
                 if let Some(refdes) = hit_instance(state, w, tol_mgu) {
                     let anchor = snap_point(w, step);
-                    state.selected_refdes = Some(refdes.clone());
+                    // Dragging a member of a multi-selection moves the group.
+                    if !state.selection().contains(&refdes) {
+                        state.extra_selection.clear();
+                        state.selected_refdes = Some(refdes.clone());
+                    }
                     state.scene_dirty = true;
                     bridge.drag_move = Some(DragMove {
                         refdes,
                         anchor_world: anchor,
                         current_world: anchor,
                     });
+                } else if shift_held {
+                    bridge.box_select = Some((w, w));
                 }
             }
         }
@@ -1957,6 +2992,10 @@ fn draw_canvas_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
         if let Some(drag) = bridge.drag_move.as_mut() {
             if let Some(s) = snapped {
                 drag.current_world = s;
+            }
+        } else if let Some((_, current)) = bridge.box_select.as_mut() {
+            if let Some(w) = cursor_world {
+                *current = w;
             }
         } else if matches!(state.tool, ToolMode::Select | ToolMode::Probe) {
             let d = resp.drag_delta();
@@ -1967,6 +3006,10 @@ fn draw_canvas_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
         state.redraw_needed = true;
     }
     if resp.drag_stopped_by(egui::PointerButton::Primary) {
+        if let Some((a, b)) = bridge.box_select.take() {
+            state.select_in_rect(RectI64::from_corners(a, b));
+            bridge.param_owner = None;
+        }
         if let Some(drag) = bridge.drag_move.take() {
             let delta = PointI64::new(
                 drag.current_world.x.saturating_sub(drag.anchor_world.x),
@@ -2003,12 +3046,24 @@ fn draw_canvas_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
         }
     } else if resp.clicked_by(egui::PointerButton::Primary) {
         if let (Some(world), Some(snap)) = (cursor_world, snapped) {
-            handle_canvas_click(state, bridge, world, snap, tol_mgu);
+            if shift_held && matches!(state.tool, ToolMode::Select) {
+                if let Some(refdes) = hit_instance(state, world, tol_mgu) {
+                    state.toggle_selection(&refdes);
+                    bridge.param_owner = None;
+                    let n = state.selection().len();
+                    state.status_banner = format!("{n} selected (Shift+click toggles)");
+                }
+            } else {
+                handle_canvas_click(state, bridge, world, snap, tol_mgu);
+            }
         }
     } else if resp.clicked_by(egui::PointerButton::Secondary) {
         match &mut state.tool {
             ToolMode::Wire { start, .. } => *start = None,
-            ToolMode::Place { .. } | ToolMode::Move { .. } => state.tool = ToolMode::Select,
+            ToolMode::Place { .. }
+            | ToolMode::Move { .. }
+            | ToolMode::Label { .. }
+            | ToolMode::Port { .. } => state.tool = ToolMode::Select,
             _ => {}
         }
         state.redraw_needed = true;
@@ -2051,16 +3106,40 @@ fn draw_canvas_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
         &pal,
     );
 
-    // HUD pill
-    let hud = format!(
-        "{}  |  {}",
-        tool_label(&state.tool),
-        snapped.map_or_else(String::new, |p| format!(
-            "{:.1}G, {:.1}G",
+    // Empty-sheet onboarding hint (pure paint: never requests a redraw).
+    if sheet_is_empty(state.active_sheet()) {
+        let center = rect.center();
+        painter.text(
+            center - Vec2::new(0.0, 12.0),
+            Align2::CENTER_CENTER,
+            "Empty sheet",
+            FontId::proportional(18.0),
+            pal.ink_muted,
+        );
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            EMPTY_SHEET_HINT.to_owned(),
+            FontId::proportional(13.0),
+            pal.ink_muted,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 32.0).max(40.0));
+        let galley = painter.layout_job(job);
+        painter.galley(
+            Pos2::new(center.x - galley.size().x * 0.5, center.y + 6.0),
+            galley,
+            pal.ink_muted,
+        );
+    }
+
+    // HUD pill (the coordinate part only when the cursor is over the canvas).
+    let hud = match snapped {
+        Some(p) => format!(
+            "{}  |  {:.1}G, {:.1}G",
+            tool_label(&state.tool),
             p.x as f64 / GRID_STEP_MGU as f64,
             p.y as f64 / GRID_STEP_MGU as f64
-        ))
-    );
+        ),
+        None => tool_label(&state.tool),
+    };
     let galley = painter.layout_no_wrap(hud, FontId::proportional(11.0), pal.ink);
     let hud_rect = Rect::from_min_size(
         rect.min + Vec2::new(8.0, 8.0),
@@ -2074,6 +3153,118 @@ fn draw_canvas_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpor
         StrokeKind::Inside,
     );
     painter.galley(hud_rect.min + Vec2::new(6.0, 3.0), galley, pal.ink);
+
+    draw_connector_popover(
+        ui,
+        state,
+        bridge,
+        hud_rect.left_bottom() + Vec2::new(0.0, 6.0),
+        &pal,
+    );
+}
+
+fn sheet_is_empty(sheet: &SchematicDb) -> bool {
+    sheet.instances.is_empty()
+        && sheet.wires.is_empty()
+        && sheet.labels.is_empty()
+        && sheet.ports.is_empty()
+        && sheet.annotations.is_empty()
+}
+
+const LABEL_KINDS: [(LabelKind, &str); 4] = [
+    (LabelKind::Local, "Local"),
+    (LabelKind::Global, "Global"),
+    (LabelKind::Supply, "Supply"),
+    (LabelKind::Ground, "Ground"),
+];
+
+const PORT_DIRECTIONS: [(PinDirection, &str); 3] = [
+    (PinDirection::Input, "Input"),
+    (PinDirection::Output, "Output"),
+    (PinDirection::InOut, "InOut"),
+];
+
+/// Floating name editor for the Label / Port tools, anchored under the HUD.
+fn draw_connector_popover(
+    ui: &Ui,
+    state: &mut WorkbenchState,
+    bridge: &mut ViewportBridge,
+    anchor: Pos2,
+    pal: &UiPalette,
+) {
+    if !matches!(state.tool, ToolMode::Label { .. } | ToolMode::Port { .. }) {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let focus = std::mem::take(&mut bridge.focus_connector_name);
+    egui::Area::new(egui::Id::unique("rustschem-connector-popover"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor)
+        .show(&ctx, |ui| {
+            egui::Frame::popup(ui.style())
+                .fill(pal.surface)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| match &mut state.tool {
+                        ToolMode::Label { name, kind } => {
+                            ui.label(RichText::new("Net label").strong().color(pal.ink));
+                            name_field(ui, name, focus);
+                            egui::ComboBox::from_id_salt("rustschem-label-kind")
+                                .selected_text(
+                                    LABEL_KINDS
+                                        .iter()
+                                        .find(|(k, _)| k == kind)
+                                        .map_or("Local", |(_, t)| t),
+                                )
+                                .width(72.0)
+                                .show_ui(ui, |ui| {
+                                    for (k, text) in LABEL_KINDS {
+                                        ui.selectable_value(kind, k, text);
+                                    }
+                                });
+                        }
+                        ToolMode::Port { name, direction } => {
+                            ui.label(RichText::new("Port").strong().color(pal.ink));
+                            name_field(ui, name, focus);
+                            egui::ComboBox::from_id_salt("rustschem-port-direction")
+                                .selected_text(
+                                    PORT_DIRECTIONS
+                                        .iter()
+                                        .find(|(d, _)| d == direction)
+                                        .map_or("InOut", |(_, t)| t),
+                                )
+                                .width(72.0)
+                                .show_ui(ui, |ui| {
+                                    for (d, text) in PORT_DIRECTIONS {
+                                        ui.selectable_value(direction, d, text);
+                                    }
+                                });
+                        }
+                        _ => {}
+                    });
+                    ui.label(
+                        RichText::new("Click a pin or wire to attach \u{b7} Esc done")
+                            .small()
+                            .color(pal.ink_muted),
+                    );
+                });
+        });
+}
+
+fn name_field(ui: &mut Ui, name: &mut String, focus: bool) {
+    let mut output = egui::TextEdit::singleline(name)
+        .id_salt("rustschem-connector-name")
+        .desired_width(110.0)
+        .char_limit(64)
+        .show(ui);
+    if focus {
+        output.response.request_focus();
+        let all = egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(name.chars().count()),
+        );
+        output.state.cursor.set_char_range(Some(all));
+        output.state.store(ui.ctx(), output.response.id);
+    }
 }
 
 fn is_hierarchical(inst: &InstanceRec) -> bool {
@@ -2113,16 +3304,59 @@ fn handle_canvas_click(
     match state.tool.clone() {
         ToolMode::Select => {
             let hit = hit_instance(state, world, tol);
+            let wire = if hit.is_none() {
+                hit_wire_segment(state.active_sheet(), world, tol as f64)
+            } else {
+                None
+            };
             state.selected_net = if hit.is_none() {
                 hit_wire_net(state.active_sheet(), world, tol as f64)
             } else {
                 None
             };
+            if wire.is_some() && wire != state.selected_wire {
+                let delete = state
+                    .shortcut_hint(KeymapAction::DeleteSelection)
+                    .unwrap_or_else(|| "Del".to_owned());
+                state.status_banner = format!("Wire selected: press {delete} to delete it");
+            }
+            state.selected_wire = wire;
+            if !state.extra_selection.is_empty() {
+                state.extra_selection.clear();
+                state.scene_dirty = true;
+            }
             if hit != state.selected_refdes {
                 state.selected_refdes = hit;
                 state.scene_dirty = true;
             }
+            if state.focus_bus.is_some()
+                && (state.selected_refdes.is_some() || state.selected_net.is_some())
+            {
+                focus_layout(state);
+            }
         }
+        ToolMode::Label { name, kind } => match state.place_label(&name, snapped, kind) {
+            Ok(name) => {
+                bridge.rev_cache = None;
+                log(state, format!("[edit] net label {name}"));
+                state.advance_connector_tool_name();
+            }
+            Err(e) => {
+                state.status_banner = format!("Label failed: {e}");
+                log(state, format!("[edit] label rejected: {e}"));
+            }
+        },
+        ToolMode::Port { name, direction } => match state.place_port(&name, direction, snapped) {
+            Ok(name) => {
+                bridge.rev_cache = None;
+                log(state, format!("[edit] {direction:?} port {name}"));
+                state.advance_connector_tool_name();
+            }
+            Err(e) => {
+                state.status_banner = format!("Port failed: {e}");
+                log(state, format!("[edit] port rejected: {e}"));
+            }
+        },
         ToolMode::Wire {
             start,
             elbow_flipped,
@@ -2174,23 +3408,44 @@ fn handle_canvas_click(
         ToolMode::Probe => {
             let hit = probe_hit(state, world, tol);
             if let Some(h) = &hit {
-                let expr = add_probe(&mut bridge.plot_panel, h);
-                state.status_banner = format!("Probe {expr} added to the Plot dock");
-                log(state, format!("[probe] + {expr} -> Plot"));
+                let outcome = resolve_probe(state, &bridge.plot_panel, h);
+                if let Some(expr) = &outcome.expr {
+                    bridge.plot_panel.add_expression(expr);
+                    state.status_banner = format!("Probe {expr} added to the Plot dock");
+                    log(state, format!("[probe] + {expr} -> Plot"));
+                }
+                for note in outcome.notes {
+                    log(state, note);
+                }
             }
             let device = match &hit {
                 Some(ProbeHit::Net(net)) => {
-                    let v = state.op_nodes.get(net).copied();
-                    log(state, format!("[probe] net {net}: {}", opt_eng(v, "V")));
                     state.selected_net = Some(net.clone());
                     return;
                 }
                 Some(ProbeHit::Pin { refdes, .. }) => Some(refdes.clone()),
                 None => hit_instance(state, world, tol),
             };
+            let simulated = state.last_dataset.is_some() || !state.op_nodes.is_empty();
+            let pin_hit = matches!(hit, Some(ProbeHit::Pin { .. }));
             if let Some(refdes) = device {
+                if !state.op_devices.contains_key(&refdes) && simulated && pin_hit {
+                    // The pin readout above already reported its current / net voltage.
+                    state.selected_refdes = Some(refdes);
+                    state.scene_dirty = true;
+                    return;
+                }
                 let msg = state.op_devices.get(&refdes).map_or_else(
-                    || format!("[probe] {refdes}: no operating point yet (Run Sim)"),
+                    || {
+                        if simulated {
+                            format!(
+                                "[probe] {refdes}: no transistor operating point (click a pin \
+                                 for its current / net voltage)"
+                            )
+                        } else {
+                            format!("[probe] {refdes}: no operating point yet (Run Sim)")
+                        }
+                    },
                     |m| {
                         format!(
                             "[probe] {refdes}: Vgs={} Vds={} Id={} gm={} region={}",
@@ -2353,6 +3608,21 @@ fn paint_canvas_overlays(
         }
     }
 
+    // Selected wire segment.
+    if let Some((p0, p1)) = state.selected_wire {
+        painter.line_segment(
+            [map.pt(p0), map.pt(p1)],
+            Stroke::new(5.0, accent.gamma_multiply(0.55)),
+        );
+        for p in [p0, p1] {
+            painter.rect_filled(
+                Rect::from_center_size(map.pt(p), Vec2::splat(6.0)),
+                CornerRadius::same(1),
+                accent,
+            );
+        }
+    }
+
     // Selection outline with corner handles.
     if let Some(refdes) = &state.selected_refdes {
         let inst = sheet
@@ -2387,6 +3657,66 @@ fn paint_canvas_overlays(
                     FontId::proportional(11.0),
                     accent,
                 );
+            }
+        }
+    }
+
+    // Further members of a multi-selection: outline only.
+    for refdes in &state.extra_selection {
+        let inst = sheet
+            .find_instance(refdes)
+            .and_then(|id| sheet.instances.get(id));
+        if let Some(Ok(Some(bbox))) = inst.map(|i| state.symbols.instance_body_bbox_world(sheet, i))
+        {
+            painter.rect(
+                map.rect(bbox).expand(4.0),
+                CornerRadius::same(3),
+                pal.selection,
+                Stroke::new(1.5, accent),
+                StrokeKind::Outside,
+            );
+        }
+    }
+    // Shift+drag selection box.
+    if let Some((a, b)) = bridge.box_select {
+        let r = Rect::from_two_pos(map.pt(a), map.pt(b));
+        painter.rect_filled(r, CornerRadius::ZERO, pal.selection);
+        painter.extend(Shape::dashed_line(
+            &[
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+                r.left_top(),
+            ],
+            Stroke::new(1.0, accent),
+            4.0,
+            3.0,
+        ));
+    }
+    // Ghosts of the other group members while dragging a multi-selection.
+    if let Some(drag) = bridge.drag_move.as_ref() {
+        let offset = map.pt(drag.current_world) - map.pt(drag.anchor_world);
+        for refdes in state.selection().iter().filter(|r| **r != drag.refdes) {
+            let inst = sheet
+                .find_instance(refdes)
+                .and_then(|id| sheet.instances.get(id));
+            if let Some(Ok(Some(bbox))) =
+                inst.map(|i| state.symbols.instance_body_bbox_world(sheet, i))
+            {
+                let r = map.rect(bbox).translate(offset).expand(3.0);
+                painter.extend(Shape::dashed_line(
+                    &[
+                        r.left_top(),
+                        r.right_top(),
+                        r.right_bottom(),
+                        r.left_bottom(),
+                        r.left_top(),
+                    ],
+                    Stroke::new(1.5, accent),
+                    5.0,
+                    3.0,
+                ));
             }
         }
     }
@@ -2480,6 +3810,11 @@ fn paint_canvas_overlays(
                 );
             }
         }
+        (ToolMode::Label { name, .. } | ToolMode::Port { name, .. }, Some(cur)) => {
+            let c = map.pt(cur);
+            painter.circle_filled(c, 3.0, accent);
+            overlay_pill(painter, c, name, accent, pal);
+        }
         _ => {}
     }
 
@@ -2495,7 +3830,11 @@ fn paint_canvas_overlays(
             FontId::proportional(10.5),
             pal.success,
         );
-    } else if let (ToolMode::Wire { .. }, Some(cur)) = (&state.tool, snapped) {
+    } else if let (
+        ToolMode::Wire { .. } | ToolMode::Label { .. } | ToolMode::Port { .. },
+        Some(cur),
+    ) = (&state.tool, snapped)
+    {
         let c = map.pt(cur);
         painter.line_segment(
             [c - Vec2::X * 6.0, c + Vec2::X * 6.0],
@@ -2914,33 +4253,47 @@ fn symbol_row(
             paint_symbol_thumbnail(painter, thumb, doc, pal);
         }
         let text_x = thumb.max.x + 8.0;
-        painter.text(
-            Pos2::new(text_x, rect.min.y + 13.0),
-            Align2::LEFT_CENTER,
-            &hit.display_name,
+        let max_w = (rect.max.x - text_x - 4.0).max(8.0);
+        // Elide with `\u{2026}` inside the row instead of clipping at the panel edge.
+        let line = |text: String, font: FontId, color: Color32, center_y: f32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+            let galley = painter.layout_job(job);
+            let pos = Pos2::new(text_x, center_y - galley.size().y * 0.5);
+            painter.galley(pos, galley, color);
+        };
+        line(
+            hit.display_name.clone(),
             FontId::proportional(13.0),
             pal.ink,
+            rect.min.y + 13.0,
         );
-        painter.text(
-            Pos2::new(text_x, rect.min.y + 31.0),
-            Align2::LEFT_CENTER,
-            format!("{}  ·  {}", hit.id, hit.category),
+        line(
+            format!("{}  \u{b7}  {}", hit.id, hit.category),
             FontId::monospace(10.5),
             pal.ink_muted,
+            rect.min.y + 31.0,
         );
     }
     resp.on_hover_text(format!("Place {} (click, then click on canvas)", hit.id))
 }
 
-fn enter_place_mode(state: &mut WorkbenchState, symbol_id: &str) {
-    state.tool = ToolMode::Place {
-        symbol_id: symbol_id.to_owned(),
-        transform: TransformD4::R0,
-    };
+fn enter_place_mode(state: &mut WorkbenchState, bridge: &mut ViewportBridge, symbol_id: &str) {
+    state.tool = state.tool_for_symbol(symbol_id);
     state.quick_place_open = false;
     state.quick_place_query.clear();
     state.redraw_needed = true;
-    state.status_banner = format!("Place {symbol_id}: click to drop, R rotate, F flip, Esc done");
+    state.status_banner = match &state.tool {
+        ToolMode::Label { name, .. } => {
+            bridge.focus_connector_name = true;
+            format!("Net label `{name}`: type a name, then click a pin or wire (Esc done)")
+        }
+        ToolMode::Port { name, .. } => {
+            bridge.focus_connector_name = true;
+            format!("Port `{name}`: type a name, then click a pin or wire (Esc done)")
+        }
+        _ => format!("Place {symbol_id}: click to drop, R rotate, F flip, Esc done"),
+    };
 }
 
 // ----- Symbols tab ---------------------------------------------------------------------------
@@ -2990,7 +4343,7 @@ fn draw_symbols_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewpo
             }
         });
     if let Some(id) = chosen {
-        enter_place_mode(state, &id);
+        enter_place_mode(state, bridge, &id);
         log(state, format!("[ui] place mode: {id}"));
     }
 }
@@ -3021,7 +4374,7 @@ fn draw_inspector_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut View
             Some((inst, doc)) => {
                 draw_instance_inspector(ui, state, bridge, &inst, doc.as_ref(), &pal)
             }
-            None => draw_sheet_inspector(ui, state, &pal),
+            None => draw_sheet_inspector(ui, state, bridge, &pal),
         });
 }
 
@@ -3090,7 +4443,11 @@ fn draw_instance_inspector(
         ));
     }
     kv_grid(ui, "inspector-instance", &rows, pal);
-    if is_hierarchical(inst) && ui.button("Drill down (Enter)").clicked() {
+    if is_hierarchical(inst)
+        && ui
+            .button(state.with_hint("Drill down", KeymapAction::DrillDown))
+            .clicked()
+    {
         let refdes = inst.refdes.clone();
         drill_down(state, bridge, &refdes);
         return;
@@ -3287,7 +4644,7 @@ fn draw_instance_inspector(
     let grads: Vec<_> = state
         .adjoint_gradients
         .iter()
-        .filter(|g| g.device.eq_ignore_ascii_case(&inst.refdes))
+        .filter(|g| adjoint_device_matches_refdes(&g.device, &inst.refdes))
         .cloned()
         .collect();
     if !grads.is_empty() {
@@ -3307,11 +4664,26 @@ fn draw_instance_inspector(
     }
 }
 
-fn draw_sheet_inspector(ui: &mut Ui, state: &WorkbenchState, pal: &UiPalette) {
+fn draw_sheet_inspector(
+    ui: &mut Ui,
+    state: &mut WorkbenchState,
+    bridge: &mut ViewportBridge,
+    pal: &UiPalette,
+) {
     let sheet = state.active_sheet();
     ui.heading(RichText::new(&sheet.name).color(pal.ink));
     if let Some(desc) = &sheet.description {
-        ui.label(RichText::new(desc).color(pal.ink_muted));
+        // Long descriptions collapse so the parameter table stays in view.
+        if desc.chars().count() > 160 {
+            egui::CollapsingHeader::new(RichText::new("Description").color(pal.ink_muted))
+                .id_salt("inspector-sheet-description")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(desc).color(pal.ink_muted));
+                });
+        } else {
+            ui.label(RichText::new(desc).color(pal.ink_muted));
+        }
     }
     let rows = [
         ("PDK", sheet.pdk.clone().unwrap_or_else(|| "-".to_owned())),
@@ -3327,42 +4699,491 @@ fn draw_sheet_inspector(ui: &mut Ui, state: &WorkbenchState, pal: &UiPalette) {
     kv_grid(ui, "inspector-sheet", &rows, pal);
     ui.add_space(6.0);
     ui.label(RichText::new("Sheet parameters").strong().color(pal.ink));
-    if sheet.params.is_empty() {
-        ui.label(RichText::new("No .param definitions").color(pal.ink_muted));
-        return;
+
+    // Re-seed the edit buffers whenever the sheet's params change (edit, undo, sheet switch).
+    let params: Vec<(String, String)> = sheet
+        .params
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let fp = {
+        let mut h = DefaultHasher::new();
+        (&state.hierarchy_stack, &params).hash(&mut h);
+        h.finish()
+    };
+    if bridge.sheet_param_fp != Some(fp) {
+        bridge.sheet_param_buffers = params.iter().cloned().collect();
+        bridge.sheet_param_fp = Some(fp);
     }
-    TableBuilder::new(ui)
-        .id_salt("inspector-sheet-params")
-        .striped(true)
-        .vscroll(false)
-        .column(Column::auto().at_least(70.0))
-        .column(Column::remainder())
-        .header(20.0, |mut h| {
-            h.col(|ui| {
-                ui.label(RichText::new("Name").strong());
-            });
-            h.col(|ui| {
-                ui.label(RichText::new("Value").strong());
-            });
+    let mut commits: Vec<(String, String)> = Vec::new();
+    let mut removals: Vec<String> = Vec::new();
+    let mut add = false;
+    // A middle `Grid` column only ever grows to last frame's width (its first frame starts at
+    // `min_cell_size`), so `desired_width` alone left values like `0.13u` clipped at ~35 px.
+    // Size the value box explicitly from the space left beside the widest key and the `x`.
+    let key_w = params
+        .iter()
+        .map(|(k, _)| {
+            ui.painter()
+                .layout_no_wrap(
+                    k.clone(),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    pal.ink,
+                )
+                .size()
+                .x
         })
-        .body(|mut body| {
-            for (k, v) in &sheet.params {
-                body.row(18.0, |mut row| {
-                    row.col(|ui| {
-                        ui.label(RichText::new(k).monospace().color(pal.ink));
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(v).monospace().color(pal.ink));
-                    });
-                });
+        .fold(0.0_f32, f32::max);
+    let value_w = sheet_param_value_width(ui.available_width(), key_w);
+    let row_h = ui.spacing().interact_size.y;
+    egui::Grid::new("inspector-sheet-params")
+        .num_columns(3)
+        .spacing([8.0, 3.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for (key, value) in &params {
+                ui.label(RichText::new(key).monospace().color(pal.ink));
+                let buf = bridge
+                    .sheet_param_buffers
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
+                let resp = ui.add_sized(
+                    [value_w, row_h],
+                    egui::TextEdit::singleline(buf).desired_width(value_w),
+                );
+                let committed = resp.lost_focus()
+                    || (resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                if committed && buf.trim() != value && !buf.trim().is_empty() {
+                    commits.push((key.clone(), buf.trim().to_owned()));
+                }
+                if ui
+                    .small_button("\u{d7}")
+                    .on_hover_text(format!("Remove .param {key} (undoable)"))
+                    .clicked()
+                {
+                    removals.push(key.clone());
+                }
+                ui.end_row();
             }
         });
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut bridge.new_param_key)
+                .hint_text("name")
+                .desired_width(68.0),
+        );
+        let value_resp = ui.add(
+            egui::TextEdit::singleline(&mut bridge.new_param_value)
+                .hint_text("value (e.g. 20u)")
+                .desired_width(96.0),
+        );
+        let enter = value_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        add = ui
+            .small_button("+ Add parameter")
+            .on_hover_text("Add a sheet-level .param (undoable)")
+            .clicked()
+            || enter;
+    });
+    if params.is_empty() {
+        ui.label(
+            RichText::new("No .param definitions yet")
+                .small()
+                .color(pal.ink_muted),
+        );
+    }
+    for (key, value) in commits {
+        match state.set_sheet_param(&key, &value) {
+            Ok(()) => {
+                bridge.rev_cache = None;
+                log(state, format!("[edit] .param {key} = {value}"));
+            }
+            Err(e) => {
+                bridge.sheet_param_fp = None;
+                state.status_banner = format!(".param {key}: {e}");
+                log(state, format!("[edit] .param {key} rejected: {e}"));
+            }
+        }
+    }
+    for key in removals {
+        match state.remove_sheet_param(&key) {
+            Ok(()) => {
+                bridge.rev_cache = None;
+                log(state, format!("[edit] removed .param {key}"));
+            }
+            Err(e) => state.status_banner = format!(".param {key}: {e}"),
+        }
+    }
+    if add {
+        let (key, value) = (
+            bridge.new_param_key.trim().to_owned(),
+            bridge.new_param_value.trim().to_owned(),
+        );
+        if state.active_sheet().params.contains_key(&key) {
+            state.status_banner = format!(".param {key} already exists; edit its value above");
+        } else {
+            match state.set_sheet_param(&key, &value) {
+                Ok(()) => {
+                    bridge.new_param_key.clear();
+                    bridge.new_param_value.clear();
+                    bridge.rev_cache = None;
+                    log(state, format!("[edit] added .param {key} = {value}"));
+                }
+                Err(e) => {
+                    state.status_banner = format!("Add parameter: {e}");
+                    log(state, format!("[edit] add .param rejected: {e}"));
+                }
+            }
+        }
+    }
+    simulation_setup_section(ui, state, bridge, pal);
     ui.add_space(4.0);
     ui.label(
         RichText::new("Select a device on the canvas to edit its parameters.")
             .small()
             .color(pal.ink_muted),
     );
+}
+
+const PDK_CHOICES: [(&str, Option<&str>); 4] = [
+    ("None (ideal models)", None),
+    ("IHP SG13G2", Some("ihp-sg13g2")),
+    ("SkyWater SKY130A", Some("sky130A")),
+    ("GF180MCU-D", Some("gf180mcuD")),
+];
+
+const CORNER_CHOICES: [ProcessCorner; 5] = [
+    ProcessCorner::Tt,
+    ProcessCorner::Ss,
+    ProcessCorner::Ff,
+    ProcessCorner::Sf,
+    ProcessCorner::Fs,
+];
+
+const ANALYSIS_CHOICES: [(AnalysisKind, &str); 6] = [
+    (AnalysisKind::Op, "OP (operating point)"),
+    (AnalysisKind::Dc, "DC sweep"),
+    (AnalysisKind::Ac, "AC small-signal"),
+    (AnalysisKind::Tran, "Transient"),
+    (AnalysisKind::Noise, "Noise"),
+    (AnalysisKind::Sp, "S-parameters"),
+];
+
+fn analysis_kind_label(kind: AnalysisKind) -> &'static str {
+    match kind {
+        AnalysisKind::Op => "OP",
+        AnalysisKind::Dc => "DC",
+        AnalysisKind::Ac => "AC",
+        AnalysisKind::Tran => "TRAN",
+        AnalysisKind::Noise => "NOISE",
+        AnalysisKind::Sp => "SP",
+        AnalysisKind::Hb => "HB",
+        AnalysisKind::Pss => "PSS",
+        AnalysisKind::Sweep => "SWEEP",
+        AnalysisKind::MonteCarlo => "MC",
+    }
+}
+
+fn config_value_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Width of an Inspector `Sheet parameters` value box: everything left beside the key column
+/// and the remove button, never narrower than `SHEET_PARAM_MIN_VALUE_W` (so `0.13u`, `500f`,
+/// `1.25meg` stay fully visible) and never wider than a comfortable 160 pt.
+#[must_use]
+pub fn sheet_param_value_width(available: f32, key_w: f32) -> f32 {
+    // Key column + two grid gaps (8 pt) + the `x` button (~22 pt) + stripe padding.
+    let left = available - key_w - 2.0 * 8.0 - 22.0 - 6.0;
+    if left.is_finite() {
+        left.clamp(SHEET_PARAM_MIN_VALUE_W, 160.0)
+    } else {
+        SHEET_PARAM_MIN_VALUE_W
+    }
+}
+
+/// Minimum width (pt) of an Inspector `Sheet parameters` value box.
+pub const SHEET_PARAM_MIN_VALUE_W: f32 = 72.0;
+
+/// Inspector "Simulation setup": sheet PDK, process corner, and one card per
+/// analysis (enable, edit settings, remove) plus `+ Add analysis`. Every
+/// sheet change is a single undoable edit.
+fn simulation_setup_section(
+    ui: &mut Ui,
+    state: &mut WorkbenchState,
+    bridge: &mut ViewportBridge,
+    pal: &UiPalette,
+) {
+    ui.add_space(6.0);
+    ui.label(RichText::new("Simulation setup").strong().color(pal.ink));
+    let sheet_pdk = state.active_sheet().pdk.clone();
+    let canonical_pdk = sheet_pdk
+        .as_deref()
+        .and_then(|p| PdkKind::parse(p).ok())
+        .map(PdkKind::canonical_name);
+    let mut pdk_choice: Option<Option<&str>> = None;
+    let mut corner_choice: Option<ProcessCorner> = None;
+    let mut em_toggle_changed: Option<bool> = None;
+    let corner = state.tuner.corner;
+    egui::Grid::new("inspector-sim-setup")
+        .num_columns(2)
+        .spacing([8.0, 3.0])
+        .show(ui, |ui| {
+            ui.label(RichText::new("PDK").color(pal.ink_muted));
+            let shown = PDK_CHOICES
+                .iter()
+                .find(|(_, id)| *id == canonical_pdk)
+                .map_or_else(
+                    || sheet_pdk.clone().unwrap_or_else(|| "None".into()),
+                    |(label, _)| (*label).to_owned(),
+                );
+            egui::ComboBox::from_id_salt("inspector-pdk")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    for (label, id) in PDK_CHOICES {
+                        let selected = id == canonical_pdk;
+                        if ui.selectable_label(selected, label).clicked() && !selected {
+                            pdk_choice = Some(id);
+                        }
+                    }
+                });
+            ui.end_row();
+            ui.label(RichText::new("Corner").color(pal.ink_muted));
+            egui::ComboBox::from_id_salt("inspector-corner")
+                .selected_text(corner.as_str().to_ascii_uppercase())
+                .show_ui(ui, |ui| {
+                    for c in CORNER_CHOICES {
+                        if ui
+                            .selectable_label(c == corner, c.as_str().to_ascii_uppercase())
+                            .clicked()
+                            && c != corner
+                        {
+                            corner_choice = Some(c);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Process corner of the PDK model libraries for Run Sim / Adjoint");
+            ui.end_row();
+            let em_blocks = em_block_count(&state.db);
+            if em_blocks > 0 {
+                ui.label(RichText::new("EM").color(pal.ink_muted));
+                let before = state.tuner.with_em;
+                ui.checkbox(&mut state.tuner.with_em, "EM Co-Sim")
+                    .on_hover_text(format!(
+                        "Run Sim extracts the {em_blocks} EM-backed block(s) with RustEMS \
+                         (cached; Touchstone for .sp/.ac, passive Vector-Fit for .tran). \
+                         Off: simulate the symbols' ideal models."
+                    ));
+                if state.tuner.with_em != before {
+                    em_toggle_changed = Some(state.tuner.with_em);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(on) = em_toggle_changed {
+        state.status_banner = format!(
+            "EM co-simulation {} (next Run Sim)",
+            if on { "on" } else { "off" }
+        );
+        log(
+            state,
+            format!(
+                "[sim] EM co-sim {} ({} RustEMS block(s))",
+                if on { "on" } else { "off: ideal models" },
+                em_block_count(&state.db)
+            ),
+        );
+    }
+    if let Some(choice) = pdk_choice {
+        match state.set_sheet_pdk(choice) {
+            Ok(()) => {
+                bridge.rev_cache = None;
+                log(
+                    state,
+                    format!("[edit] sheet PDK = {}", choice.unwrap_or("none")),
+                );
+            }
+            Err(e) => state.status_banner = format!("PDK: {e}"),
+        }
+    }
+    if let Some(c) = corner_choice {
+        state.tuner.corner = c;
+        state.status_banner = format!(
+            "Corner {} (next Run Sim / Adjoint)",
+            c.as_str().to_ascii_uppercase()
+        );
+        log(
+            state,
+            format!("[sim] corner = {}", c.as_str().to_ascii_uppercase()),
+        );
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new("Analyses").strong().color(pal.ink));
+    let analyses: Vec<_> = state
+        .active_sheet()
+        .analyses
+        .iter()
+        .map(|(_, a)| a.clone())
+        .collect();
+    let fp = {
+        let mut h = DefaultHasher::new();
+        state.hierarchy_stack.hash(&mut h);
+        for a in &analyses {
+            (&a.id, a.enabled, serde_json::to_string(&a.config).ok()).hash(&mut h);
+        }
+        h.finish()
+    };
+    if bridge.analysis_fp != Some(fp) {
+        bridge.analysis_buffers = analyses
+            .iter()
+            .flat_map(|a| {
+                a.config
+                    .iter()
+                    .map(|(k, v)| (format!("{}\u{1f}{k}", a.id), config_value_text(v)))
+            })
+            .collect();
+        bridge.analysis_fp = Some(fp);
+    }
+    let mut toggles: Vec<(String, bool)> = Vec::new();
+    let mut commits: Vec<(String, String, String)> = Vec::new();
+    let mut removals: Vec<String> = Vec::new();
+    for a in &analyses {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut enabled = a.enabled;
+                let title = RichText::new(format!("{}  {}", analysis_kind_label(a.kind), a.id))
+                    .strong()
+                    .color(if a.enabled { pal.ink } else { pal.ink_muted });
+                if ui
+                    .checkbox(&mut enabled, title)
+                    .on_hover_text("Include this analysis in Run Sim (undoable)")
+                    .changed()
+                {
+                    toggles.push((a.id.clone(), enabled));
+                }
+                if ui
+                    .small_button("\u{d7}")
+                    .on_hover_text(format!("Remove analysis {} (undoable)", a.id))
+                    .clicked()
+                {
+                    removals.push(a.id.clone());
+                }
+            });
+            egui::Grid::new(("inspector-analysis", a.id.as_str()))
+                .num_columns(2)
+                .spacing([8.0, 2.0])
+                .show(ui, |ui| {
+                    for (key, value) in &a.config {
+                        ui.label(RichText::new(key).monospace().color(pal.ink_muted));
+                        let current = config_value_text(value);
+                        let buf = bridge
+                            .analysis_buffers
+                            .entry(format!("{}\u{1f}{key}", a.id))
+                            .or_insert_with(|| current.clone());
+                        let resp = ui
+                            .add(egui::TextEdit::singleline(buf).desired_width(120.0))
+                            .on_hover_text("Enter to apply; clear the value to remove the setting");
+                        let committed = resp.lost_focus()
+                            || (resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                        if committed && buf.trim() != current {
+                            commits.push((a.id.clone(), key.clone(), buf.trim().to_owned()));
+                        }
+                        ui.end_row();
+                    }
+                    let (new_key, new_value) =
+                        bridge.analysis_new_setting.entry(a.id.clone()).or_default();
+                    ui.add(
+                        egui::TextEdit::singleline(new_key)
+                            .hint_text("setting")
+                            .desired_width(64.0),
+                    );
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(new_value)
+                                .hint_text("value")
+                                .desired_width(84.0),
+                        );
+                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if (ui.small_button("+").on_hover_text("Add setting").clicked() || enter)
+                            && !new_key.trim().is_empty()
+                        {
+                            commits.push((
+                                a.id.clone(),
+                                new_key.trim().to_owned(),
+                                new_value.trim().to_owned(),
+                            ));
+                            new_key.clear();
+                            new_value.clear();
+                        }
+                    });
+                    ui.end_row();
+                });
+        });
+    }
+    if analyses.is_empty() {
+        ui.label(
+            RichText::new("No analyses yet: add one to simulate this sheet")
+                .small()
+                .color(pal.ink_muted),
+        );
+    }
+    let mut add_kind: Option<AnalysisKind> = None;
+    egui::ComboBox::from_id_salt("inspector-add-analysis")
+        .selected_text("+ Add analysis")
+        .show_ui(ui, |ui| {
+            for (kind, label) in ANALYSIS_CHOICES {
+                if ui.selectable_label(false, label).clicked() {
+                    add_kind = Some(kind);
+                }
+            }
+        });
+    for (id, enabled) in toggles {
+        match state.set_analysis_enabled(&id, enabled) {
+            Ok(()) => {
+                bridge.rev_cache = None;
+                let verb = if enabled { "enabled" } else { "disabled" };
+                log(state, format!("[edit] analysis {id} {verb}"));
+            }
+            Err(e) => state.status_banner = format!("Analysis {id}: {e}"),
+        }
+    }
+    for (id, key, value) in commits {
+        match state.set_analysis_config(&id, &key, &value) {
+            Ok(()) => {
+                bridge.rev_cache = None;
+                log(state, format!("[edit] {id}.{key} = {value}"));
+            }
+            Err(e) => {
+                bridge.analysis_fp = None;
+                state.status_banner = format!("{id}.{key}: {e}");
+                log(state, format!("[edit] {id}.{key} rejected: {e}"));
+            }
+        }
+    }
+    for id in removals {
+        match state.remove_analysis(&id) {
+            Ok(()) => {
+                bridge.rev_cache = None;
+                bridge.analysis_new_setting.remove(&id);
+                log(state, format!("[edit] removed analysis {id}"));
+            }
+            Err(e) => state.status_banner = format!("Analysis {id}: {e}"),
+        }
+    }
+    if let Some(kind) = add_kind {
+        match state.add_analysis(kind) {
+            Ok(id) => {
+                bridge.rev_cache = None;
+                log(state, format!("[edit] added analysis {id}"));
+            }
+            Err(e) => state.status_banner = format!("Add analysis: {e}"),
+        }
+    }
 }
 
 // ----- Hierarchy tab -------------------------------------------------------------------------
@@ -3413,16 +5234,17 @@ fn draw_hierarchy_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut View
         }
     });
     ui.horizontal(|ui| {
+        let up = state.with_hint("Up", KeymapAction::PopHierarchy);
         if ui
-            .add_enabled(
-                !state.hierarchy_stack.is_empty(),
-                egui::Button::new("Up (Esc)"),
-            )
+            .add_enabled(!state.hierarchy_stack.is_empty(), egui::Button::new(up))
             .clicked()
         {
             dispatch_action(state, bridge, KeymapAction::PopHierarchy);
         }
-        if ui.button("Fit (F)").clicked() {
+        if ui
+            .button(state.with_hint("Fit", KeymapAction::FitView))
+            .clicked()
+        {
             fit_view(state, bridge);
         }
     });
@@ -3510,11 +5332,16 @@ fn draw_erc_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBr
         if ui.button("Run ERC").clicked() {
             dispatch_action(state, bridge, KeymapAction::RunErc);
         }
-        badge(ui, &format!("{errors} errors"), pal.error, pal.on_accent);
+        badge(
+            ui,
+            &format!("{errors} errors"),
+            count_badge_fill(errors, pal.error, &pal),
+            pal.on_accent,
+        );
         badge(
             ui,
             &format!("{warnings} warnings"),
-            pal.warning,
+            count_badge_fill(warnings, pal.warning, &pal),
             pal.on_accent,
         );
         ui.label(
@@ -3604,10 +5431,10 @@ fn draw_erc_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBr
 
 fn draw_tuner_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
     let pal = state.theme.ui_palette();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
-            .button("Populate from sheet")
-            .on_hover_text("Create sliders for the sheet parameters and device sizes")
+            .button("Refresh")
+            .on_hover_text("Populate sliders from the sheet parameters and device sizes")
             .clicked()
         {
             state.tuner.populate_from_sheet(&state.db);
@@ -3615,6 +5442,33 @@ fn draw_tuner_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewport
                 state,
                 format!("[tuner] {} parameters", state.tuner.params.len()),
             );
+        }
+        if ui
+            .add_enabled(
+                !state.tuner.params.is_empty(),
+                egui::Button::new("Apply to Sheet"),
+            )
+            .on_hover_text("Write the slider values back into the sheet as one undoable edit")
+            .clicked()
+        {
+            match state.apply_tuner_to_sheet() {
+                Ok(0) => log(state, "[tuner] sheet already matches the sliders"),
+                Ok(n) => {
+                    bridge.param_owner = None;
+                    bridge.rev_cache = None;
+                    let undo = state
+                        .shortcut_hint(KeymapAction::Undo)
+                        .map_or_else(String::new, |h| format!(" (undo with {h})"));
+                    log(
+                        state,
+                        format!("[tuner] applied {n} parameter(s) to the sheet{undo}"),
+                    );
+                }
+                Err(e) => {
+                    state.status_banner = format!("Apply to Sheet failed: {e}");
+                    log(state, format!("[tuner] apply to sheet failed: {e}"));
+                }
+            }
         }
         if ui
             .add_enabled(
@@ -3634,11 +5488,13 @@ fn draw_tuner_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewport
     };
     ui.horizontal(|ui| {
         badge(ui, status, color, pal.on_accent);
-        ui.label(
-            RichText::new(format!("run #{}", state.tuner.generation))
-                .monospace()
-                .color(pal.ink_muted),
-        );
+        if state.tuner.runs_completed > 0 {
+            ui.label(
+                RichText::new(format!("run #{}", state.tuner.runs_completed))
+                    .monospace()
+                    .color(pal.ink_muted),
+            );
+        }
         if let Some(latest) = &state.tuner.latest {
             ui.label(
                 RichText::new(format!("{} ms", latest.elapsed_ms))
@@ -3648,7 +5504,8 @@ fn draw_tuner_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewport
         }
     });
     if let Some(err) = &state.tuner.last_error {
-        ui.label(RichText::new(err).color(pal.error));
+        ui.label(RichText::new(summarize_message(err, 200)).color(pal.error))
+            .on_hover_text(err.as_str());
     }
     ui.separator();
 
@@ -3664,28 +5521,49 @@ fn draw_tuner_tab(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut Viewport
                         .color(pal.ink_muted),
                 );
             }
+            // Leave room for the SI readout and the `name [unit]` caption.
+            ui.spacing_mut().slider_width = (ui.available_width() - 190.0).clamp(60.0, 260.0);
             for spec in &specs {
                 let mut v = spec.current;
                 if spec.min.is_finite() && spec.max.is_finite() && spec.min < spec.max {
-                    let resp = ui.add(
-                        egui::Slider::new(&mut v, spec.min..=spec.max)
-                            .logarithmic(spec.log_scale && spec.min > 0.0)
-                            .text(format!("{} [{}]", spec.label, spec.unit)),
-                    );
+                    let unit = spec.unit.clone();
+                    let caption = if spec.unit.is_empty() {
+                        spec.label.clone()
+                    } else {
+                        format!("{} [{}]", spec.label, spec.unit)
+                    };
+                    let resp = ui
+                        .add(
+                            egui::Slider::new(&mut v, spec.min..=spec.max)
+                                .logarithmic(spec.log_scale && spec.min > 0.0)
+                                .custom_formatter(move |x, _| format_si_unit(x, &unit))
+                                .custom_parser(parse_si_input)
+                                .text(caption),
+                        )
+                        .on_hover_text(format!(
+                            "{}: {} .. {}",
+                            spec.key,
+                            format_si_unit(spec.min, &spec.unit),
+                            format_si_unit(spec.max, &spec.unit)
+                        ));
                     if resp.changed() {
                         changed.push((spec.key.clone(), v));
                     }
                 } else {
-                    ui.label(format!("{} = {}", spec.label, fmt_eng(spec.current)));
+                    ui.label(format!(
+                        "{} = {}",
+                        spec.label,
+                        format_si_unit(spec.current, &spec.unit)
+                    ));
                 }
             }
             if let Some(latest) = &state.tuner.latest {
                 if !latest.foms.is_empty() {
                     ui.add_space(6.0);
                     ui.label(RichText::new("Figures of merit").strong().color(pal.ink));
-                    for (k, v) in &latest.foms {
+                    for (k, v) in latest.foms.iter().filter(|(k, _)| !is_internal_node(k)) {
                         ui.label(
-                            RichText::new(format!("{k} = {}", fmt_eng(*v)))
+                            RichText::new(format!("{k} = {}", format_si_unit(*v, "V")))
                                 .monospace()
                                 .color(pal.ink),
                         );
@@ -3729,16 +5607,73 @@ fn draw_console_tab(ui: &mut Ui, state: &mut WorkbenchState) {
         .auto_shrink([false, false])
         .show_rows(ui, row_h, n, |ui, range| {
             for line in &state.console_lines[range] {
-                let color = if line.contains("failed") || line.contains("error") {
-                    pal.error
-                } else if line.starts_with("[sim]") || line.starts_with("[tuner]") {
-                    pal.success
-                } else {
-                    pal.ink
+                let color = match console_line_level(line) {
+                    ConsoleLevel::Error => pal.error,
+                    ConsoleLevel::Warning => pal.warning,
+                    ConsoleLevel::Success => pal.success,
+                    ConsoleLevel::Info => pal.ink,
                 };
                 ui.label(RichText::new(line).monospace().color(color));
             }
         });
+}
+
+/// Severity of one Console line, used for coloring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// `true` when `text` contains `<n> <word>` / `<n> <word>s` with `n > 0`.
+fn nonzero_count(text: &str, word: &str) -> bool {
+    let tokens: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    tokens.windows(2).any(|w| {
+        (w[1] == word
+            || w[1].strip_suffix('s') == Some(word)
+            || w[1].strip_suffix("es") == Some(word))
+            && w[0].parse::<u64>().is_ok_and(|n| n > 0)
+    })
+}
+
+/// Classify a Console line by explicit markers (`failed`, `rejected`,
+/// `error:`, non-zero `N errors`). Summaries such as `0 errors, 0 warnings`
+/// are never treated as failures.
+#[must_use]
+pub fn console_line_level(line: &str) -> ConsoleLevel {
+    let lower = line.to_ascii_lowercase();
+    let explicit_error = [
+        "failed",
+        "rejected",
+        "error:",
+        "panicked",
+        "stopped unexpectedly",
+    ]
+    .iter()
+    .any(|m| lower.contains(m));
+    if explicit_error || nonzero_count(&lower, "error") {
+        return ConsoleLevel::Error;
+    }
+    if lower.contains("warning:")
+        || nonzero_count(&lower, "warning")
+        || nonzero_count(&lower, "mismatch")
+        || lower.contains("discarded")
+        || lower.contains("cancelled")
+    {
+        return ConsoleLevel::Warning;
+    }
+    if ["[sim]", "[tuner]", "[adjoint]", "[lvs]"]
+        .iter()
+        .any(|tag| line.starts_with(tag))
+    {
+        return ConsoleLevel::Success;
+    }
+    ConsoleLevel::Info
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3813,7 +5748,7 @@ fn draw_quick_place_modal(
             );
         });
     if let Some(id) = chosen {
-        enter_place_mode(state, &id);
+        enter_place_mode(state, bridge, &id);
         bridge.quick_place_index = 0;
         log(state, format!("[ui] quick-place: {id}"));
     } else if !open {

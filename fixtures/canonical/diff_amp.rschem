@@ -2,7 +2,7 @@
   "schema": "rustschem.sheet.v1",
   "name": "diff_amp",
   "pdk": "ihp-sg13g2",
-  "description": "IHP SG13G2 differential amplifier: NMOS input pair M1/M2, PMOS current-mirror active load M3/M4, NMOS tail M5 mirrored from diode M6 fed by I_bias, load C_L, with VDD/VSS and differential sine/AC testbench sources. Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative and not yet simulator-verified.",
+  "description": "IHP SG13G2 differential amplifier: NMOS input pair M1/M2, PMOS current-mirror active load M3/M4, NMOS tail M5 mirrored from diode M6 fed by I_bias, load C_L, with VDD/VSS and differential sine/AC testbench sources. A 0 V source V_SS ties the vss rail to simulator reference node 0 (analog_basic:gnd). Phase 0 golden fixture: topology and integer geometry are canonical; device sizing is illustrative. RustSpice + IHP SG13G2 tt models: vout(OP) = 0.632 V, differential A0 = 24.6 dB, UGBW = 97 MHz, PM = 87 deg with C_L = 500 fF.",
   "grid_mgu": 10000,
   "params": {
     "Ibias": "20u",
@@ -16,6 +16,18 @@
     "Wtail": "4u"
   },
   "instances": [
+    {
+      "refdes": "#GND1",
+      "symbol": "analog_basic:gnd",
+      "origin": {
+        "x": -250000,
+        "y": -60000
+      },
+      "transform": "R0",
+      "pin_nets": {
+        "GND": "0"
+      }
+    },
     {
       "refdes": "C_L",
       "symbol": "analog_basic:cap",
@@ -228,9 +240,37 @@
         "N": "vss",
         "P": "vinp"
       }
+    },
+    {
+      "refdes": "V_SS",
+      "symbol": "analog_basic:vdc",
+      "origin": {
+        "x": -250000,
+        "y": -30000
+      },
+      "transform": "R0",
+      "params": {
+        "dc": "0"
+      },
+      "pin_nets": {
+        "N": "0",
+        "P": "vss"
+      }
     }
   ],
   "wires": [
+    {
+      "p0": {
+        "x": -250000,
+        "y": -60000
+      },
+      "p1": {
+        "x": -250000,
+        "y": -50000
+      },
+      "net_hint": "0",
+      "bus_width": 1
+    },
     {
       "p0": {
         "x": -120000,
@@ -662,6 +702,15 @@
     {
       "name": "vss",
       "pos": {
+        "x": -250000,
+        "y": -10000
+      },
+      "kind": "local",
+      "bus_width": 1
+    },
+    {
+      "name": "vss",
+      "pos": {
         "x": -210000,
         "y": -50000
       },
@@ -821,7 +870,7 @@
         "x": -210000,
         "y": -90000
       },
-      "text": "Illustrative sizing - not yet simulator-verified",
+      "text": "RustSpice tt: A0 24.6 dB, UGBW 97 MHz, PM 87 deg (C_L 500 fF)",
       "style": "note"
     },
     {

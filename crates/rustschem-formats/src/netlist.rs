@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use rustschem_core::{
     AnalysisKind, AnalysisRec, Diagnostic, InstanceRec, PinDirection, ResolvedPin, SchemError,
     SchemResult, SchematicDb, Severity, SymbolDoc, connectivity::extract_connectivity,
-    erc::rail_kind,
+    erc::rail_kind, parse_si_number,
 };
 use rustschem_symbols::{SymbolLibrary, build_subsheet_symbol};
 use serde::{Deserialize, Serialize};
@@ -199,11 +199,11 @@ pub fn generate_netlist(
         Verilog => String::new(),
         _ => format!("* RustSchem {} netlist: {}\n", dialect.as_str(), db.name),
     };
+    let pdk = opts
+        .pdk_override
+        .or_else(|| db.pdk.as_deref().and_then(|s| PdkKind::parse(s).ok()));
     if !matches!(dialect, Cdl | Verilog) {
         if opts.include_pdk_libs {
-            let pdk = opts
-                .pdk_override
-                .or_else(|| db.pdk.as_deref().and_then(|s| PdkKind::parse(s).ok()));
             let context = resolve_pdk_context(pdk, opts.corner);
             if context.include_lines.is_empty() {
                 diagnostics.push(Diagnostic::warning(
@@ -236,7 +236,17 @@ pub fn generate_netlist(
     // sheet, the sorted refdes order), even when a later job finishes first.
     let results: Vec<_> = order
         .par_iter()
-        .map(|sheet| render_sheet(sheet, sheet.name == db.name, &sheets, symbols, opts, sp))
+        .map(|sheet| {
+            render_sheet(
+                sheet,
+                sheet.name == db.name,
+                &sheets,
+                symbols,
+                opts,
+                sp,
+                pdk,
+            )
+        })
         .collect();
     let mut device_count = 0;
     for result in results {
@@ -302,6 +312,22 @@ fn symbol<'a>(
     }
     if inst.symbol == "rf_ems:snp_nport" {
         return symbols.resolve_instance(db, inst).map(Cow::Owned);
+    }
+    // Threshold variants have the same terminals and sizing parameters.
+    // Use their model names even with a library containing only base symbols.
+    if matches!(
+        inst.symbol.as_str(),
+        "sky130:nfet_01v8_lvt" | "sky130:pfet_01v8_hvt"
+    ) && symbols.get(&inst.symbol).is_none()
+    {
+        let (base, suffix) = inst.symbol.rsplit_once('_')?;
+        let mut doc = symbols.get(base)?.clone();
+        doc.id.clone_from(&inst.symbol);
+        let model = format!("sky130_fd_pr__{}", base.strip_prefix("sky130:")?);
+        for template in doc.netlist_templates.values_mut() {
+            *template = template.replace(&model, &format!("{model}_{suffix}"));
+        }
+        return Some(Cow::Owned(doc));
     }
     let id = match inst.symbol.as_str() {
         "rf_ems:gnd_rf" => "analog_basic:gnd",
@@ -441,7 +467,16 @@ fn resolve_devices<'a>(
             } else {
                 names[net.name.as_str()]
             };
-            let default_reference = pin == "REF" && (isolated || unplaced) && hint.is_none();
+            // An unconnected reference pin, or an optional substrate/bulk pin (e.g. the IHP
+            // `bn` of npn13G2 / rhigh), is tied to the simulator reference like a global
+            // `sub!` net instead of being left as a floating SPICE node.
+            let optional_bulk = device
+                .doc
+                .pins
+                .iter()
+                .any(|p| p.optional_bulk && p.name == *pin);
+            let default_reference =
+                (pin == "REF" || optional_bulk) && (isolated || unplaced) && hint.is_none();
             *value = if spice && (default_reference || ground(name) || grounded.contains(name)) {
                 "0".into()
             } else {
@@ -459,6 +494,7 @@ fn render_sheet(
     symbols: &SymbolLibrary,
     opts: &NetlistOptions,
     sp: bool,
+    pdk: Option<PdkKind>,
 ) -> SchemResult<Rendered> {
     let mut result = Rendered::default();
     let dialect = opts.dialect;
@@ -530,7 +566,7 @@ fn render_sheet(
     }
     let lines: Vec<_> = devices
         .par_iter()
-        .map(|device| device.render(opts, sp))
+        .map(|device| device.render(opts, sp, pdk))
         .collect();
     for line in lines {
         let (card, diagnostic) = line?;
@@ -555,7 +591,7 @@ fn assignments(params: &Params) -> String {
     out
 }
 
-fn verilog_id(s: &str) -> String {
+pub(crate) fn verilog_id(s: &str) -> String {
     if s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
@@ -596,6 +632,28 @@ fn prefixed(prefix: &str, name: &str) -> String {
     }
 }
 
+// SKY130 model cards apply scale=1u. Convert SI dimensions once, at
+// emission time, leaving imported micrometre literals and the sheet intact.
+fn sky130_dimension(value: &str) -> String {
+    let value = value.trim();
+    let expr = value
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(value)
+        .trim();
+    match parse_si_number(expr) {
+        Ok(metres) if metres.abs() < 1e-3 => {
+            let um = format!("{:.12}", metres * 1e6);
+            um.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+        Ok(_) => value.to_owned(),
+        Err(_) if expr.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
+            format!("{{{expr}*1e6}}")
+        }
+        Err(_) => format!("{{({expr})*1e6}}"),
+    }
+}
+
 impl Device<'_> {
     fn params(&self, opts: &NetlistOptions) -> Params {
         let mut params: Params = self
@@ -626,7 +684,12 @@ impl Device<'_> {
         params
     }
 
-    fn render(&self, opts: &NetlistOptions, sp: bool) -> SchemResult<(String, Option<Diagnostic>)> {
+    fn render(
+        &self,
+        opts: &NetlistOptions,
+        sp: bool,
+        pdk: Option<PdkKind>,
+    ) -> SchemResult<(String, Option<Diagnostic>)> {
         let inst = self.inst;
         let name = &inst.refdes;
         let dialect = opts.dialect;
@@ -644,7 +707,36 @@ impl Device<'_> {
                 None,
             ));
         }
-        let params = self.params(opts);
+        let mut params = self.params(opts);
+        if pdk == Some(PdkKind::Sky130A)
+            && matches!(dialect, RustSpice | Ngspice | Xyce)
+            && inst.symbol.starts_with("sky130:")
+        {
+            for key in ["w", "l"] {
+                if let Some(value) = params.get_mut(key) {
+                    *value = sky130_dimension(value);
+                }
+            }
+        }
+        // ngspice substitutes bare DC parameters, but waveform arguments
+        // inside SIN(...) and PULSE(...) require expression delimiters.
+        if dialect == Ngspice
+            && matches!(
+                inst.symbol.as_str(),
+                "analog_basic:vsin" | "analog_basic:isin" | "analog_basic:vpulse"
+            )
+        {
+            for key in [
+                "vo", "va", "freq", "phase", "v1", "v2", "td", "tr", "tf", "pw", "per",
+            ] {
+                if let Some(v) = params.get_mut(key)
+                    && parse_si_number(v).is_err()
+                    && !v.trim().starts_with('{')
+                {
+                    *v = format!("{{{v}}}");
+                }
+            }
+        }
         let pins = self
             .pins
             .iter()

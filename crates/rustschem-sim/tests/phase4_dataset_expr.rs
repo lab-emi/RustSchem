@@ -90,7 +90,7 @@ def case(name,y,x=[]): D['expected'][name]=series(y,x)
 z=1.2-0.7j
 for name,op in dict(re=lambda w:w.real, im=lambda w:w.imag, mag=abs, abs=abs,
  phase=c.phase,phase_deg=lambda w:m.degrees(c.phase(w)),conj=lambda w:w.conjugate(),
- db20=lambda w:20*m.log10(abs(w)),db10=lambda w:10*m.log10(abs(w)),
+ db=lambda w:20*m.log10(abs(w)),db20=lambda w:20*m.log10(abs(w)),db10=lambda w:10*m.log10(abs(w)),
  sqrt=c.sqrt,ln=c.log,log10=c.log10,exp=c.exp,sin=c.sin,cos=c.cos,tan=c.tan).items():
     case(name+'(1.2-0.7j)',op(z))
 case('atan2(-2,3)',m.atan2(-2,3))
@@ -115,6 +115,12 @@ case('at_x(curve,2.375)',.75*u[3]+.25*u[4])
 t=[0.,1.,2.,3.,4.,5.,6.,7.,8.]
 pulse=[-1.,-1.,0.,1.,2.,2.,.5,-1.,2.]
 bind('pulse',pulse,t)
+# Midpoint 0.5 occurs twice on rising ramps and exactly once on a falling sample.
+bind('linear',[3*v-2 for v in t],t)
+case('rising(pulse)',[2.5,7.5],[2.5,7.5])
+case('falling(pulse)',[6.],[6.])
+case('edge_time(pulse,1)',6.)
+case('sample(linear,rising(pulse))',[5.5,20.5],[2.5,7.5])
 bind('later',pulse,[v+.125 for v in t])
 case('cross(pulse,0.5,"rising",2)',7.5)
 case('cross(pulse,0,"falling",1)',6+1/3)
@@ -130,10 +136,20 @@ f=[100,200,300,400,500,600,700]
 db=lambda w: 17.5-.04*w
 deg=lambda w: -10-.31*w
 bind('h',[c.rect(10**(db(w)/20),m.radians(deg(w))) for w in f],f)
-case('bw3db(h)',100+3/.04)
-case('ugbw(h)',17.5/.04)
+# Crossing frequencies interpolate geometrically, like the Bode plot.
+# bw3db uses the exact half-power drop of 10*log10(2) dB.
+case('bw3db(h)',100*2**(10*m.log10(2)/4))
+case('ugbw(h)',400*1.25**(1.5/4))
 case('pm(h)',180+deg(17.5/.04))
 case('gm_margin(h)',-db(170/.31))
+case('gm(h)',-db(170/.31))
+case('pp(curve)',max(u)-min(u))
+case('pk2pk(h)',10**(db(f[0])/20)-10**(db(f[-1])/20))
+# Large startup excursion, followed by a uniform train on a nonuniform grid.
+ts=[0.,.1,1.] + [2+i+offset for i in range(4) for offset in (0.,.2,.7)]
+bind('osc',[12.,-1.,-1.]+[-1.,1.,-1.]*4,ts)
+case('freq(osc)',1.)
+case('period(osc)',1.)
 
 n=128
 a=[m.tau*i/n for i in range(n)]
@@ -149,6 +165,7 @@ noise=.021**2+.014**2
 distortion=.09**2+.03**2
 ratio=lambda p:10*m.log10(signal/p)
 case('thd_db(adc)',-ratio(distortion))
+case('thd(adc)',-ratio(distortion))
 case('thd_db(adc,2)',-ratio(.09**2))
 case('snr_db(adc)',ratio(noise))
 case('sfdr_db(adc)',ratio(.09**2))
@@ -293,12 +310,13 @@ fn check_rc(data: &SimDataset) {
     ctx.active_plot = data.plots.iter().position(|p| p == ac).unwrap();
     let fc = 1. / (TAU * 1e-6);
     let bw = real(&ctx, "bw3db(v(out)/v(in))");
-    // The specified 3.000 dB drop is relative to the first sweep sample.
-    // The absolute half-power point is a separate, 3.0103 dB measurement.
+    // The half-power drop (10*log10(2) dB) is relative to the first sweep sample.
     let first = ac.x_values().unwrap()[0];
-    let expected = fc * ((1. + (first / fc).powi(2)) * 10f64.powf(0.3) - 1.).sqrt();
+    let expected = fc * ((1. + (first / fc).powi(2)) * 2. - 1.).sqrt();
     close(bw / expected, 1., 1e-5);
-    assert!((bw / fc - 1.).abs() < 1e-3);
+    // The 8 kHz first sample is already 0.011 dB below DC, so the relative
+    // half-power point lands 0.25 % above the pole.
+    assert!((bw / fc - 1.).abs() < 3e-3);
     let half = real(&ctx, "cross(mag(V(out)/v(in)),1/sqrt(2),-1,1)");
     close(half / fc, 1., 1e-5);
     eprintln!("RC sweep {bw:.6} Hz at 3 dB, {half:.6} Hz at half power, pole {fc:.6} Hz");
@@ -879,7 +897,7 @@ fn measurement_endpoints_and_nonfinite_controls() {
     close(real(&ctx, "rise_time(pulse,0,1)"), 1., 1e-14);
     close(real(&ctx, "fall_time(pulse,1,0)"), 1., 1e-14);
     close(real(&ctx, "ugbw(gain)"), 0.5, 1e-14);
-    close(real(&ctx, "bw3db(gain)"), 1. - 10f64.powf(-0.15), 1e-14);
+    close(real(&ctx, "bw3db(gain)"), 1. - 0.5f64.sqrt(), 1e-14);
     close(real(&ctx, "integ(pulse,4,0)"), -2., 1e-14);
     assert!(evaluate_expr("cross(pulse,0.5,1,2)", &ctx, &ExprEvalLimits::default()).is_err());
     let raw = "Title: Test\nPlotname: AC\nFlags: complex\nNo. Variables: 2\nNo. Points: 1\nVariables:\n0 frequency frequency\n1 v(out) voltage\nValues:\n0 1, 0 2, -3\n";
@@ -960,4 +978,155 @@ R2 out 0 50
     close(real(&ctx, "at_x(s(1,1),2meg)"), 0.2, 1e-12);
     close(real(&ctx, "at_x(y(1,2),2meg)"), -0.02, 1e-12);
     close(real(&ctx, "at_x(z(1,1),2meg)"), 100., 1e-12);
+}
+
+#[test]
+fn sp_json_dimensions_limits_and_optional_metrics() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("network.json");
+    let mut sp = rustschem_sim::SpAnalysisJson {
+        frequencies: vec![1e9, 2e9],
+        num_ports: 2,
+        z0_ohm: vec![50.; 2],
+        s_matrices: vec![vec![(0., 1.), (2., 3.), (4., 5.), (6., 7.)]; 2],
+        rollett_k: vec![3., 4.],
+        nf_db: vec![1., 2.],
+        nf_min_db: vec![0.5, 0.6],
+        mag_msg_db: vec![10.],
+        ..Default::default()
+    };
+    let write = |sp: &rustschem_sim::SpAnalysisJson| {
+        std::fs::write(&file, serde_json::to_vec(sp).unwrap()).unwrap()
+    };
+    write(&sp);
+    let limits = ResourceLimits::default();
+    let ds = SimDataset::load_path(&file, &limits).unwrap();
+    let plot = ds.first_plot().unwrap();
+    assert_eq!(plot.x_values().unwrap(), sp.frequencies);
+    for (name, re) in [("s11", 0.), ("s12", 2.), ("s21", 4.), ("s22", 6.)] {
+        let trace = plot.variable(name).unwrap();
+        assert_eq!(trace.kind, TraceKind::SParam);
+        assert_eq!(trace.values.as_complex().unwrap(), [C::new(re, re + 1.); 2]);
+    }
+    for name in ["rollett_k", "nf_db", "nf_min_db"] {
+        assert_eq!(
+            plot.variable(name).unwrap().values.as_real().unwrap().len(),
+            2
+        );
+    }
+    assert!(plot.variable("mag_msg_db").is_none());
+    for constrained in [
+        ResourceLimits {
+            max_file_bytes: 2,
+            ..limits.clone()
+        },
+        ResourceLimits {
+            max_sim_points: 1,
+            ..limits.clone()
+        },
+        ResourceLimits {
+            max_ports: 1,
+            ..limits.clone()
+        },
+    ] {
+        assert!(matches!(
+            SimDataset::load_path(&file, &constrained),
+            Err(SchemError::ResourceLimit { .. })
+        ));
+    }
+    sp.s_matrices[0].pop();
+    write(&sp);
+    assert!(SimDataset::load_path(&file, &limits).is_err());
+    sp.s_matrices.clear();
+    sp.frequencies.clear();
+    write(&sp);
+    assert!(SimDataset::load_path(&file, &limits).is_err());
+    std::fs::write(&file, "{}").unwrap();
+    assert!(SimDataset::load_path(&file, &limits).is_err());
+}
+
+#[test]
+fn current_alias_signs_exact_pin_priority_and_nonoscillating_controls() {
+    let mut ctx = ExprContext::default();
+    ctx.bindings
+        .insert("V_DD#branch".into(), ExprValue::ScalarReal(3.));
+    ctx.bindings
+        .insert("i(L1)".into(), ExprValue::ScalarReal(2.));
+    ctx.bindings
+        .insert("i(L1.n)".into(), ExprValue::ScalarReal(-7.));
+    for pin in ["P", "Pos", "+", "1", "A"] {
+        assert_eq!(real(&ctx, &format!("i(v_dd.{pin})")), 3.);
+    }
+    for pin in ["N", "Neg", "-", "2", "b"] {
+        assert_eq!(real(&ctx, &format!("i(v_dd.{pin})")), -3.);
+    }
+    assert_eq!(real(&ctx, "i(V_DD)"), 3.);
+    assert_eq!(real(&ctx, "i(L1.1)"), 2.);
+    assert_eq!(real(&ctx, "i(L1.2)"), -2.);
+    assert_eq!(real(&ctx, "i(L1.N)"), -7.);
+    for y in [
+        vec![],
+        vec![2.; 10],
+        vec![0., 1., 2., 3., 4.],
+        vec![f64::NAN; 8],
+    ] {
+        let x = (0..y.len()).map(|i| i as f64).collect();
+        let invalid = y.is_empty() || !y[0].is_finite();
+        ctx.bindings
+            .insert("wave".into(), ExprValue::VecReal { x, y });
+        for expr in ["freq(wave)", "period(wave)"] {
+            assert!(evaluate_expr(expr, &ctx, &ExprEvalLimits::default()).is_err());
+        }
+        assert_eq!(
+            evaluate_expr("pp(wave)", &ctx, &ExprEvalLimits::default()).is_err(),
+            invalid
+        );
+    }
+}
+
+#[test]
+fn nominal_thresholds_and_weak_inversion_are_polarity_aware() {
+    use rustschem_core::SchematicDb;
+    use rustschem_sim::rustspice::extract_op_device_metrics;
+    use rustschem_symbols::SymbolLibrary;
+    let lib = SymbolLibrary::builtin();
+    for (symbol, vth) in [
+        ("ihp:sg13_lv_nmos", 0.30),
+        ("ihp:sg13_lv_pmos", 0.30),
+        ("ihp:sg13_hv_nmos", 0.45),
+        ("ihp:sg13_hv_pmos", 0.45),
+        ("sky130:nfet_01v8_lvt", 0.32),
+        ("sky130:pfet_01v8_hvt", 0.50),
+        ("sky130:nfet_01v8", 0.42),
+        ("sky130:pfet_01v8", 0.42),
+        ("gf180:nfet_03v3", 0.50),
+        ("analog_basic:nmos_4t", 0.40),
+    ] {
+        let sign = if symbol.contains("pmos") || symbol.contains("pfet") {
+            -1.0
+        } else {
+            1.0
+        };
+        let mut db = SchematicDb::new("mos", None);
+        let id=db.add_instance(serde_json::from_value(serde_json::json!({
+            "refdes":"M1","symbol":symbol, "pin_nets":{"D":"drain","G":"gate","S":"0","B":"0"}
+        })).unwrap()).unwrap();
+        let classify = |db: &SchematicDb, vg: f64, vd: f64| {
+            let nodes = BTreeMap::from([("gate".into(), sign * vg), ("drain".into(), sign * vd)]);
+            extract_op_device_metrics(db, &lib, &nodes)["M1"]
+                .region
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(classify(&db, 0.14, 0.5), "cutoff", "{symbol}");
+        assert_eq!(classify(&db, vth - 0.01, 0.5), "subth", "{symbol}");
+        assert_eq!(classify(&db, vth + 0.01, 0.5), "sat", "{symbol}");
+        assert_eq!(classify(&db, vth + 0.20, 0.1), "linear", "{symbol}");
+        db.instances
+            .get_mut(id)
+            .unwrap()
+            .params
+            .insert("vth".into(), "600m".into());
+        assert_eq!(classify(&db, 0.55, 0.5), "subth", "{symbol}");
+    }
 }

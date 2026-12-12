@@ -544,6 +544,44 @@ pub fn run_plugin_manifest(
     work_dir: &Path,
     placeholders: &BTreeMap<String, String>,
 ) -> SchemResult<PluginRunOutput> {
+    run_plugin_with_models(manifest, netlist_path, work_dir, placeholders, None)
+}
+
+/// Use a fresh private cwd for the built-in ngspice batch job. ngspice
+/// reads .spiceinit before parsing the deck. Its "osdi" command treats
+/// quotes literally, so keep all user paths out of the command language.
+fn ngspice_init(work_dir: &Path, models: &[PathBuf], ihp: bool) -> SchemResult<tempfile::TempDir> {
+    let io = |e| SchemError::Io(format!("ngspice initialization: {e}"));
+    let dir = tempfile::Builder::new()
+        .prefix("ngspice-")
+        .tempdir_in(work_dir)
+        .map_err(io)?;
+    let mut init = String::new();
+    if ihp {
+        init.push_str("set ngbehavior=hsa\n");
+    }
+    for (index, model) in models.iter().enumerate() {
+        let name = format!("model{index}.osdi");
+        if !model.is_file() {
+            return Err(SchemError::Io(format!(
+                "missing OSDI file {}",
+                model.display()
+            )));
+        }
+        fs::copy(model, dir.path().join(&name)).map_err(io)?;
+        init.push_str(&format!("osdi ./{name}\n"));
+    }
+    fs::write(dir.path().join(".spiceinit"), init).map_err(io)?;
+    Ok(dir)
+}
+
+pub(crate) fn run_plugin_with_models(
+    manifest: &SimulatorManifest,
+    netlist_path: &Path,
+    work_dir: &Path,
+    placeholders: &BTreeMap<String, String>,
+    ngspice: Option<(&[PathBuf], bool)>,
+) -> SchemResult<PluginRunOutput> {
     validate_plugin_manifest(manifest)?;
     for key in placeholders.keys() {
         if !PLUGIN_PLACEHOLDERS.contains(&key.as_str()) {
@@ -581,6 +619,25 @@ pub fn run_plugin_manifest(
     }
 
     let output_path = resolve_output_path(manifest, &work_dir, &values)?;
+    let init = ngspice
+        .map(|(paths, ihp)| ngspice_init(&work_dir, paths, ihp))
+        .transpose()?;
+    let log_path = PathBuf::from(&values["log_out"]);
+    if let Some(dir) = &init {
+        // ngspice 47 checks the *deck directory* before the cwd for .spiceinit.
+        // Stage the deck there too, and publish outputs by rename so a stale
+        // symlink in the destination directory cannot redirect simulator writes.
+        if log_path.parent() != Some(&work_dir) || output_path.parent() != Some(&work_dir) {
+            return Err(SchemError::InvalidOp(
+                "invalid ngspice output directory".into(),
+            ));
+        }
+        fs::copy(netlist_path, dir.path().join("input.sp"))
+            .map_err(|e| SchemError::Io(format!("staging ngspice deck: {e}")))?;
+        values.insert("netlist".into(), "input.sp".into());
+        values.insert("raw_out".into(), "output.raw".into());
+        values.insert("log_out".into(), "output.log".into());
+    }
 
     let mut args = Vec::with_capacity(manifest.invocation.args.len());
     for tmpl in &manifest.invocation.args {
@@ -607,6 +664,10 @@ pub fn run_plugin_manifest(
     let timeout = Duration::from_secs(manifest.invocation.timeout_secs.max(1));
     let mut cmd = Command::new(&exe);
     cmd.args(&args).current_dir(&work_dir);
+    if let Some(dir) = &init {
+        cmd.current_dir(dir.path())
+            .env("SPICE_USERINIT_DIR", dir.path());
+    }
     let t0 = Instant::now();
     let outcome = run_bounded(cmd, timeout, cap, &|| false)?;
     let elapsed_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -638,6 +699,19 @@ pub fn run_plugin_manifest(
         }
     };
 
+    if let Some(dir) = &init {
+        for (file, dest) in [("output.log", &log_path), ("output.raw", &output_path)] {
+            let staged = dir.path().join(file);
+            if staged.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                fs::rename(staged, dest)
+                    .map_err(|e| SchemError::Io(format!("ngspice {file}: {e}")))?;
+            } else if file == "output.raw" && code == 0 {
+                return Err(SchemError::SimFailed(
+                    "ngspice produced no raw output".into(),
+                ));
+            }
+        }
+    }
     let raw_output_path = if output_path.is_file() {
         let len = fs::metadata(&output_path)
             .map_err(|e| SchemError::Io(format!("plugin output: {e}")))?
@@ -654,10 +728,8 @@ pub fn run_plugin_manifest(
     } else {
         None
     };
-    let log_output_path = values
-        .get("log_out")
-        .map(PathBuf::from)
-        .filter(|p| p.is_file() && p.starts_with(&work_dir));
+    let log_output_path =
+        (log_path.is_file() && log_path.starts_with(&work_dir)).then_some(log_path);
 
     Ok(PluginRunOutput {
         simulator: manifest.name.clone(),

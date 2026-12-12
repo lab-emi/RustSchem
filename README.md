@@ -3,10 +3,11 @@
 </p>
 
 <p align="center">
-  <strong>Clean-room, pure-Rust analog/RF schematic capture for engineers and AI agents. It adds a Paper &amp; Ink publication renderer, connectivity-aware editing, Razavi-style auto-layout, native RustSpice simulation, RustEMS EM co-simulation with a chained adjoint, a scientific plotter, and xschem, Qucs-S, SPICE and CDL interoperability.</strong><br>
-  Measured on one Apple M6 host: 3.34 ms CLI startup · 10.3 ms 4K PNG on CPU · 1.29 ms P50 frame with 25k devices at 3024×1964 (Metal) · 8.09 ms auto-layout · agreement with ngspice-47 to 6.4e-15 on AC<br><br>
+  <strong>Clean-room, pure-Rust analog/RF &amp; mixed-signal schematic capture for engineers and AI agents. It combines a Paper &amp; Ink publication renderer, connectivity-aware editing, Razavi-style auto-layout, live SystemVerilog RTL &amp; Verilog-A/OSDI import, native RustSpice / RustEMS / <code>rusteda-ams</code> co-simulation, a 7-mode scientific &amp; mixed-signal plotter, direct GDS LVS, and xschem, Qucs-S, SPICE &amp; CDL interoperability.</strong><br>
+  Measured on one Apple M6 host: 3.34 ms CLI startup · 10.3 ms 4K PNG on CPU · 1.29 ms P50 frame with 25k devices at 3024×1964 (Metal) · 8.09 ms auto-layout · 112 ms warm RTL sync · 18.6 ms warm OSDI cache · agreement with ngspice-47 to 6.4e-15 on AC<br><br>
   <a href="docs/index.md">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
+  <a href="crates/rustschem-cli/MIXED_SIGNAL.md">Mixed-Signal CLI</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/cli-and-agents.md">CLI &amp; Agents</a> ·
@@ -18,13 +19,14 @@
   <img src="docs/assets/rustschem-banner.gif" width="1200" alt="RustSchem Signal Forge v2 animated pipeline banner">
 </picture>
 
-> **Status (2026-12-12): Phases 0–6 are complete; Phase 7 is in progress.** Phase 7 covers the
-> flagship end-to-end scenarios, the benchmark campaign, the docs and CI. Every number in this
-> README comes from [`docs/benchmarks/receipt.json`](docs/benchmarks/receipt.json), measured on
-> one quiet Apple M6 host by [`benchmarks/run_campaign.py`](benchmarks/run_campaign.py). Each
-> number is labelled **CPU (0% GPU)** or **Apple M6 Metal GPU**. The
-> [goal table](docs/index.md#north-star-goals-verified-status) lists what is verified, what is
-> partial, and what is not claimed yet (the G7 flagships).
+> **Status (2026-12-12): Phases 0–7 and Mixed-Signal v2 are complete.** Every Phase 0–7 benchmark
+> number in this README comes from [`docs/benchmarks/receipt.json`](docs/benchmarks/receipt.json),
+> measured on one quiet Apple M6 host by [`benchmarks/run_campaign.py`](benchmarks/run_campaign.py),
+> and both Phase 7 flagships plus the v2 mixed-signal flow are verified by release integration tests
+> (`phase7_flagships.rs`, `ams_flow.rs`, `mixed_native.rs`, and the RustEDA suite
+> [Mixed-Signal Flow receipt](https://lab-emi.github.io/RustEDA/mixed-signal/)). Each number is
+> labelled **CPU (0% GPU)** or **Apple M6 Metal GPU**. See the
+> [goal table](docs/index.md#north-star-goals-verified-status) for full evidence and honest scope.
 
 ## Why RustSchem
 
@@ -37,8 +39,16 @@ AI agent that needs a structured, scriptable interface with no GUI.
 - **An agent-first CLI.** With `--format json`, every command, including `edit`, `erc`, `sim`
   and `adjoint`, prints one `rusteda.v1` JSON envelope; failures carry a stable `RSCHEM_*` code. An agent can therefore build,
   check, simulate and size a circuit with no GUI.
-- **Native simulation.** It runs RustSpice and RustEMS natively and any other simulator through
-  a sandboxed TOML plugin.
+- **Native simulation & mixed-signal co-simulation.** Runs `RustSpice` and `RustEMS` natively,
+  drives lock-step SPICE + HDL co-simulation via `rusteda-ams` (with stacked analog + digital +
+  packed-bus Mixed Plot), runs direct GDS LVS via `RustLVS`, and supports any external simulator
+  through sandboxed TOML plugins.
+- **Live RTL & Verilog-A/OSDI mixed-signal v2 (`schema_version: 2`).** Imports SystemVerilog/Verilog
+  modules directly via `rustsys inspect-interface` (`import-module` / `sync --source rtl`, preserving
+  user artwork and custom pin offsets at `112 ms` P95 warm re-sync), compiles Verilog-A models into a
+  content-addressed OpenVAF `.osdi` cache (`18.6 ms` warm hit), maintains coordinate-invariant
+  electrical hashes (`elec_rev`), and links `RustSchem`, `RustLayout`, and `RustEDA Studio` over
+  bi-directional `rusteda.focus.v1` cross-probing.
 
 ## Paper & Ink gallery
 
@@ -115,10 +125,11 @@ large-signal `SIN(...)` part of the `Vac` source and reports it with a diagnosti
 | 1 | 64 clean-room symbols (analog, RF/EM, IHP, SKY130, GF180); Paper & Ink 4-backend renderer: SVG, PDF 1.7, Rayon CPU SDF raster and `wgpu` SDF | Done |
 | 2 | Union-find connectivity; 12-rule ERC; analog-aware placer (diff pair, current mirror, cascode, inverter, follower, RC, LC); A* router; 17-op transactions with `--base-rev` CAS | Done |
 | 3 | Netlisting to RustSpice, ngspice, Xyce, Spectre, CDL and Verilog; xschem `.sch`/`.sym` import and export; Qucs-S and SPICE import; IHP, SKY130 and GF180 corners; RustLVS-clean CDL | Done |
-| 4 | SimulationBus; native RustSpice; RustEMS EM blocks with a SHA-256 cache; chained EM + SPICE adjoint; `rustschem.simulator.v1` TOML plugins with a sandbox; `rustschem-expr` (50 functions) | Done |
+| 4 | SimulationBus; native RustSpice; RustEMS EM blocks with a SHA-256 cache; chained EM + SPICE adjoint; `rustschem.simulator.v1` TOML plugins with a sandbox; `rustschem-expr` (51 functions) | Done |
 | 5 | `winit` + `wgpu` + `egui_dock` workbench (Canvas, Symbols, Inspector, Hierarchy, ERC, Tuner, Console and Plot docks); Interactive Tuner; `rustschem bench` | Done |
 | 6 | Plotter with 7 modes (waveform, Bode, Smith, FFT, eye, sweep, histogram); 10M-point mipmap; RustLVS back-annotation; SPEF annotation; RustLayout `--watch-focus` cross-probing | Done |
-| 7 | Flagship scenarios (IHP OTA + bandgap; 28 GHz LNA + RustEMS); benchmark campaign; docs; CI | **In progress** |
+| 7 | Dual flagship human + agent closed loops (IHP PSP103 OTA + bandgap: `48.33 dB` DC gain, `26.41 MHz` UGBW, `82.93°` PM, `0` RustLVS mismatches; 28 GHz LNA + 4 RustEMS blocks + KiCad BPF: `S21 = 16.03 dB`, `K = 1.98`, `100%` warm EM cache hits, `6.81e-13%` AC vs `ngspice-47`); quiet-host benchmarks; docs; CI | Done |
+| MS v2 | Mixed-Signal v2 (`schema_version: 2`, coordinate-invariant `elec_rev`, packed vector buses + 8/8 mutant ERC, `import-module` via `RustSys`, `import-va` + OSDI cache, multi-view `ViewConfig`, `rusteda-ams` co-sim backend, stacked Mixed Plot SVG/PDF/PNG, direct GDS LVS, Flow Status Ribbon, `rusteda.focus.v1`) | Done |
 
 ## Quickstart
 
@@ -134,6 +145,12 @@ rustschem auto-layout "$S" --style razavi --symmetry auto --route astar --out /t
 rustschem render /tmp/amp.rschem --out amp.pdf --theme paper-light
 rustschem netlist /tmp/amp.rschem --dialect cdl --out amp.cdl --format json
 rustschem view "$S"                                        # desktop workbench (GPU)
+
+# Mixed-signal v2: import RTL + Verilog-A, run lock-step rusteda-ams co-sim, render Mixed Plot
+rustschem import-module sar_ctrl.sv --top sar_ctrl --sheet adc.rschem --instance UCTRL
+rustschem import-va sar_cmp.va --spice sar_cmp_ihp.sp --sheet adc.rschem --instance XCMP
+rustschem sim adc.rschem --backend rusteda-ams --out-dir run_ams --format json
+rustschem plot run_ams/run.json --kind mixed --trace 'v(vin)' --digital clk --bus dout --out adc.svg
 ```
 
 - **Headless builds:** `cargo build --release --no-default-features --bin rustschem` builds
@@ -172,7 +189,7 @@ See [Architecture](docs/architecture.md) for the full design.
 
 - [Overview and goal status](docs/index.md)
 - [Architecture](docs/architecture.md)
-- [CLI & Agents](docs/cli-and-agents.md)
+- [CLI & Agents](docs/cli-and-agents.md) and [Mixed-Signal v2 CLI Guide](crates/rustschem-cli/MIXED_SIGNAL.md)
 - [Simulators](docs/simulators.md)
 - [Compatibility](docs/compatibility.md)
 - [Visual Style](docs/visual-style.md)

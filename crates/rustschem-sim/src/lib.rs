@@ -4,9 +4,18 @@
 //! Unified simulator bus, native `RustSpice` & `RustEMS` adapters, safe `argv`-only TOML plugin
 //! engine, streaming `.raw`/Touchstone/CSV dataset readers, and `rustschem-expr` formula engine.
 
+#![deny(unsafe_code)]
+pub mod ams;
+pub use ams::RustEdaAmsAdapter;
 pub mod bus;
+pub mod mixed;
+pub use mixed::{
+    BridgeDiagnostic, BridgeEvent, BusFormat, CoSimStats, DigitalTrace, Logic, MixedDataset,
+    MixedSignals,
+};
 pub mod dataset;
 pub mod expr;
+pub mod hdl;
 pub mod plugin;
 pub mod registry;
 pub mod rustems;

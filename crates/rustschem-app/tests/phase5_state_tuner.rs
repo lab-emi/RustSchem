@@ -661,7 +661,12 @@ fn pin_collisions_and_crossings_preserve_independent_nets() {
             .unwrap();
     }
     let initial = rev(&state);
-    assert!(state.move_instance_rubber_band("R1", grid(20, 4)).is_err());
+    // QA P2-2: a never-connected (open) pin may now be dropped onto another
+    // terminal; the move is a normal undoable edit. Previously-connected pins
+    // stay protected (see `rubber_band_protects_connected_pins` in qa_gui.rs).
+    state.move_instance_rubber_band("R1", grid(20, 4)).unwrap();
+    assert_ne!(rev(&state), initial);
+    assert!(state.undo().unwrap());
     assert_eq!(rev(&state), initial);
     assert_eq!(state.tx_log.undo_depth(), 2);
 

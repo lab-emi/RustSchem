@@ -591,10 +591,12 @@ fn em_netlist_touchstone_and_vector_fit_and_pdk_context() {
     }
 }
 
+const STAGED_OSDI: [&str; 4] = ["psp103", "psp103_nqs", "vbic_1p3", "bsim4"];
+
 #[test]
 fn discovery_prefers_configured_roots_and_sorted_versions() {
     // Configure only the child process. Mutating the test runner's environment
-    // would race with the other Rayon pools and requires unsafe code.
+    // would race with the other Rayon pools.
     const CHILD: &str = "RSCHEM_TEST_PDK_CHILD";
     if std::env::var(CHILD).as_deref() == Ok("missing") {
         for kind in PDKS {
@@ -609,16 +611,24 @@ fn discovery_prefers_configured_roots_and_sorted_versions() {
                 let context = resolve_pdk_context(Some(kind), corner);
                 assert_eq!(context.root_via.as_deref(), Some("$HOME/pdks"));
                 assert!(!context.include_lines.is_empty());
-                assert_eq!(context.osdi_paths.len(), 4);
-                assert!(context.osdi_paths.iter().all(|p| {
-                    p.starts_with(
-                        std::env::current_dir()
-                            .unwrap()
-                            .parent()
-                            .unwrap()
-                            .join(".work/osdi"),
-                    )
-                }));
+                // The four models staged under the working tree win. Models not
+                // staged there may still resolve next to the test executable's
+                // own workspace (`current_exe()` ancestors), never in their place.
+                let staged = std::env::current_dir()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join(".work/osdi");
+                let (local, other): (Vec<_>, Vec<_>) = context
+                    .osdi_paths
+                    .iter()
+                    .partition(|p| p.starts_with(&staged));
+                assert_eq!(local.len(), 4);
+                assert!(
+                    other
+                        .iter()
+                        .all(|p| !STAGED_OSDI.iter().any(|f| p.ends_with(format!("{f}.osdi"))))
+                );
             }
         }
         return;
@@ -645,11 +655,15 @@ fn discovery_prefers_configured_roots_and_sorted_versions() {
             assert_eq!(gf.root_via.as_deref(), Some("PDK_ROOT"));
             assert!(gf.include_lines[0].ends_with("design.ngspice'"));
             assert!(gf.include_lines[1].contains("sm141064.ngspice"));
-            assert_eq!(ihp.osdi_paths.len(), 4);
+            let (configured, other): (Vec<_>, Vec<_>) = ihp
+                .osdi_paths
+                .iter()
+                .partition(|p| p.parent().unwrap().ends_with("configured"));
+            assert_eq!(configured.len(), 4);
             assert!(
-                ihp.osdi_paths
+                other
                     .iter()
-                    .all(|p| p.parent().unwrap().ends_with("configured"))
+                    .all(|p| !STAGED_OSDI.iter().any(|f| p.ends_with(format!("{f}.osdi"))))
             );
         }
         let empty = resolve_pdk_context(None, ProcessCorner::Tt);
@@ -674,7 +688,7 @@ fn discovery_prefers_configured_roots_and_sorted_versions() {
     touch("other/sky130-custom/sky130A/libs.tech/ngspice/sky130.lib.spice");
     touch("other/gf180mcuD/libs.tech/ngspice/design.ngspice");
     touch("other/gf180mcuD/libs.tech/ngspice/sm141064.ngspice");
-    for file in ["psp103", "psp103_nqs", "vbic_1p3", "bsim4"] {
+    for file in STAGED_OSDI {
         touch(&format!("configured/{file}.osdi"));
     }
     let mut runner = Command::new(std::env::current_exe().unwrap());
@@ -696,7 +710,7 @@ fn discovery_prefers_configured_roots_and_sorted_versions() {
         "pdks/sky130/abc/root/ciel/sky130/versions/current/sky130A/libs.tech/ngspice/sky130.lib.spice",
     );
     touch("pdks/gf180mcu/abc/root/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.spice");
-    for file in ["psp103", "psp103_nqs", "vbic_1p3", "bsim4"] {
+    for file in STAGED_OSDI {
         touch(&format!(".work/osdi/{file}.osdi"));
     }
     let home = runner
@@ -878,10 +892,16 @@ fn forward_calls_templates_and_port_order() {
         assert_eq!(inst.symbol, symbol);
         assert_eq!(inst.pin_nets["B"], "b");
         assert_eq!(db.pdk.as_deref(), Some(pdk));
+        assert_eq!(inst.params["w"], "1u");
+        let dimensions = if pdk == "sky130A" {
+            "w=1 l=0.13"
+        } else {
+            "w=1u l=0.13u"
+        };
         assert!(
             netlist(&db, &lib, RustSpice)
                 .text
-                .contains(&format!("X1 d g s b {model} w=1u"))
+                .contains(&format!("X1 d g s b {model} {dimensions}"))
         );
         assert!(
             netlist(&db, &lib, Cdl)
@@ -915,7 +935,7 @@ fn dynamic_nport_and_canonical_analysis_configuration() {
     assert!(
         bandgap
             .text
-            .contains(".nodeset V(va)=0.75 V(vb)=0.75 V(vg)=0.5\n.op")
+            .contains(".nodeset V(va)=0.75 V(vb)=0.75 V(vg)=0.5 V(vref)=0.57 V(vx)=0.7\n.op")
     );
     assert!(bandgap.text.contains(".dc temp -40 125 5"));
     let folded = netlist(&fixture("folded_cascode_ota"), &lib, Xyce);
@@ -943,5 +963,56 @@ fn dynamic_nport_and_canonical_analysis_configuration() {
         !result.text.contains(".tran ")
             && !result.text.contains(".ac ")
             && !result.text.contains(".op\n")
+    );
+}
+
+#[test]
+fn sky130_card_dimensions_are_micrometres_only_in_spice_dialects() {
+    let lib = SymbolLibrary::builtin();
+    let mut db = sheet("sky", "sky130A", "");
+    let pins = ["out", "in", "0", "0"];
+    db.params.insert("Wn".into(), "1u".into());
+    mos(&mut db, "M1", "sky130:nfet_01v8", pins, "500n", "0.15u");
+    mos(&mut db, "M2", "sky130:pfet_01v8", pins, "2", "0.15");
+    mos(
+        &mut db,
+        "M3",
+        "sky130:nfet_01v8_lvt",
+        pins,
+        "{Wn}",
+        "1.5e-7",
+    );
+    mos(
+        &mut db,
+        "M4",
+        "sky130:pfet_01v8_hvt",
+        pins,
+        "Wn+500n",
+        "150n",
+    );
+    let before = db.revision_sha256().unwrap();
+    for dialect in [RustSpice, Ngspice, Xyce] {
+        let deck = netlist(&db, &lib, dialect).text;
+        for card in [
+            "nfet_01v8 w=0.5 l=0.15 ",
+            "pfet_01v8 w=2 l=0.15 ",
+            "nfet_01v8_lvt w={Wn*1e6} l=0.15 ",
+            "pfet_01v8_hvt w={(Wn+500n)*1e6} l=0.15 ",
+        ] {
+            assert!(deck.contains(card), "{deck}");
+        }
+    }
+    assert!(netlist(&db, &lib, Cdl).text.contains("W=500n L=0.15u"));
+    assert!(netlist(&db, &lib, Spectre).text.contains("w=500n l=0.15u"));
+    assert_eq!(before, db.revision_sha256().unwrap());
+    let opts = NetlistOptions {
+        pdk_override: Some(PdkKind::Gf180mcuD),
+        ..Default::default()
+    };
+    assert!(
+        generate_netlist(&db, &lib, &opts)
+            .unwrap()
+            .text
+            .contains("w=500n l=0.15u")
     );
 }

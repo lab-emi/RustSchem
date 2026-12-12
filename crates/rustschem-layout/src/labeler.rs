@@ -28,6 +28,17 @@ fn text_envelope(inst: &InstanceRec) -> (i64, i64) {
     (width, below)
 }
 
+/// Approximate extent of a placed refdes/parameter block, if the instance
+/// carries an explicit label offset.
+pub(crate) fn label_area(inst: &InstanceRec) -> Option<RectI64> {
+    let anchor = inst.origin.checked_add(inst.label_offset?).ok()?;
+    let (width, below) = text_envelope(inst);
+    Some(RectI64::from_corners(
+        anchor.checked_sub(Point::new(U, below)).ok()?,
+        anchor.checked_add(Point::new(width, 9 * U)).ok()?,
+    ))
+}
+
 fn choose(inst: &InstanceRec, b: RectI64, obstacles: &[RectI64]) -> SchemResult<(Point, RectI64)> {
     let (width, below) = text_envelope(inst);
     let above = 9 * U;
@@ -100,6 +111,23 @@ pub fn place_labels_collision_free(
                     name: inst.symbol.clone(),
                 })?;
         obstacles.push(body.expanded(U)?);
+        if inst.em_block.is_some() {
+            // The renderer anchors the EM pill and status dot below a
+            // horizontal coil, or opposite the refdes on a vertical coil.
+            let c = body.center();
+            let badge = if body.width_u128() > body.height_u128() {
+                Point::new(c.x, body.min_y - 7 * U)
+            } else if inst.transform.is_mirrored() {
+                Point::new(body.max_x + 12 * U, c.y)
+            } else {
+                Point::new(body.min_x - 12 * U, c.y)
+            };
+            let pad = Point::new(13 * U, 7 * U);
+            obstacles.push(RectI64::from_corners(
+                badge.checked_sub(pad)?,
+                badge.checked_add(pad)?,
+            ));
+        }
         devices.push((id, inst, body));
     }
     for (_, w) in db.wires.iter() {

@@ -11,7 +11,7 @@ use crate::analog_basic::{
     MOS_BBOX, Mos, TWO_TERM_BBOX, bjt_art, cap_mim_art, ind_art, mos_4t_variant_set, mos_pins,
     res_iec_art, res_us_art,
 };
-use crate::art::{BADGE_PT, SymbolBuilder, line, text};
+use crate::art::{BADGE_PT, SymbolBuilder, line, polyline, text};
 
 use PinDirection::{Input, Passive};
 
@@ -42,6 +42,9 @@ struct MosSpec<'a> {
     fingers: &'a str,
     mult: &'a str,
     hv: bool,
+    /// `true` when the PDK ships the device as a (binned) `.model` card instantiated by a
+    /// SPICE `M` element (GF180MCU `sm141064`), `false` for a `.subckt` wrapper (`X`).
+    native_model: bool,
 }
 
 fn pdk_mos(s: &MosSpec<'_>) -> SymbolDoc {
@@ -54,13 +57,14 @@ fn pdk_mos(s: &MosSpec<'_>) -> SymbolDoc {
         b = b.variant(variant, MOS_BBOX, art);
     }
     let (f, m, model) = (s.fingers, s.mult, s.model);
+    let prefix = if s.native_model { "M" } else { "X" };
     mos_pins(b, s.pol, true)
         .param("w", s.w, Some(s.unit), "Gate width (total)")
         .param("l", s.l, Some(s.unit), "Gate length")
         .param(f, "1", None, "Number of gate fingers")
         .param(m, "1", None, "Parallel multiplier")
         .netlist(
-            &format!("X{{refdes}} {{D}} {{G}} {{S}} {{B}} {model} w={{w}} l={{l}} {f}={{{f}}} {m}={{{m}}}"),
+            &format!("{prefix}{{refdes}} {{D}} {{G}} {{S}} {{B}} {model} w={{w}} l={{l}} {f}={{{f}}} {m}={{{m}}}"),
             &format!("{{refdes}} ({{D}} {{G}} {{S}} {{B}}) {model} w={{w}} l={{l}} {f}={{{f}}} {m}={{{m}}}"),
             &format!("{{refdes}} {{D}} {{G}} {{S}} {{B}} {model} W={{w}} L={{l}} {f}={{{f}}} m={{{m}}}"),
         )
@@ -83,16 +87,36 @@ fn pdk_two_term(
 }
 
 fn sized_netlist(b: SymbolBuilder, pins: &str, model: &str, extra: &str) -> SymbolBuilder {
-    let spice_pins = pins
-        .split_whitespace()
-        .map(|p| format!("{{{p}}}"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    sized_netlist_cdl(b, pins, pins, model, extra)
+}
+
+/// Like [`sized_netlist`] but with a distinct CDL terminal list: the foundry simulation
+/// subcircuit has an extra substrate terminal (`bn`) that LVS netlists do not carry.
+fn sized_netlist_cdl(
+    b: SymbolBuilder,
+    pins: &str,
+    cdl_pins: &str,
+    model: &str,
+    extra: &str,
+) -> SymbolBuilder {
+    let placeholders = |pins: &str| {
+        pins.split_whitespace()
+            .map(|p| format!("{{{p}}}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (spice_pins, cdl_pins) = (placeholders(pins), placeholders(cdl_pins));
     b.netlist(
         &format!("X{{refdes}} {spice_pins} {model} {extra}"),
         &format!("{{refdes}} ({spice_pins}) {model} {extra}"),
-        &format!("X{{refdes}} {spice_pins} {model} {extra}"),
+        &format!("X{{refdes}} {cdl_pins} {model} {extra}"),
     )
+}
+
+/// Short auxiliary lead from the body to a left-hand substrate pin at `(-1, 0)`.
+fn with_left_substrate_lead(mut art: Vec<SymbolPrimitive>, inner_x: i64) -> Vec<SymbolPrimitive> {
+    art.push(line((-100, 0), (inner_x, 0), StrokeRole::Auxiliary));
+    art
 }
 
 fn ihp() -> Vec<SymbolDoc> {
@@ -110,33 +134,53 @@ fn ihp() -> Vec<SymbolDoc> {
             fingers: "ng",
             mult: "m",
             hv,
+            native_model: false,
         })
     };
+    // IHP `resistors_mod.lib`: `.subckt rhigh 1 2 bn` / `.subckt rppd 1 2 bn` (substrate `bn`).
     let res = |name: &str, display: &str, w: &str, l: &str| {
         let b = pdk_two_term(
             &format!("ihp:{name}"),
             IHP,
             display,
             "R",
-            vec![("us", res_us_art()), ("iec", res_iec_art())],
+            vec![
+                ("us", with_left_substrate_lead(res_us_art(), -60)),
+                ("iec", with_left_substrate_lead(res_iec_art(), -50)),
+            ],
         )
+        .bulk_pin("BN", -1, 0)
         .param("w", w, Some("m"), "Resistor width")
         .param("l", l, Some("m"), "Resistor length")
         .param("m", "1", None, "Parallel multiplier");
-        sized_netlist(b, "P N", name, "w={w} l={l} m={m}").build()
+        sized_netlist_cdl(b, "P N BN", "P N", name, "w={w} l={l} m={m}").build()
     };
-    let cap = |name: &str, model: &str, display: &str, wl: &str| {
-        let b = pdk_two_term(
+    // IHP `capacitors_mod.lib`: `.subckt cap_cmim PLUS MINUS` (parameters `w`, `l` only, no
+    // `m`) and `.subckt cap_rfcmim PLUS MINUS bn` (substrate `bn`).
+    let cap = |name: &str, model: &str, display: &str, wl: &str, substrate: bool| {
+        let art = if substrate {
+            with_left_substrate_lead(cap_mim_art(), -60)
+        } else {
+            cap_mim_art()
+        };
+        let mut b = pdk_two_term(
             &format!("ihp:{name}"),
             IHP,
             display,
             "C",
-            vec![("mim", cap_mim_art())],
-        )
-        .param("w", wl, Some("m"), "MIM plate width")
-        .param("l", wl, Some("m"), "MIM plate length")
-        .param("m", "1", None, "Parallel multiplier");
-        sized_netlist(b, "P N", model, "w={w} l={l} m={m}").build()
+            vec![("mim", art)],
+        );
+        if substrate {
+            b = b.bulk_pin("BN", -1, 0);
+        }
+        let b = b.param("w", wl, Some("m"), "MIM plate width").param(
+            "l",
+            wl,
+            Some("m"),
+            "MIM plate length",
+        );
+        let pins = if substrate { "P N BN" } else { "P N" };
+        sized_netlist_cdl(b, pins, "P N", model, "w={w} l={l}").build()
     };
     let ind = |name: &str, display: &str, center_tap: bool| {
         let mut art = ind_art();
@@ -161,13 +205,21 @@ fn ihp() -> Vec<SymbolDoc> {
         let pins = if center_tap { "P N CT" } else { "P N" };
         sized_netlist(b, pins, name, "w={w} s={s} d={d} nr_r={nr_r}").build()
     };
+    // IHP `sg13g2_hbt_mod.lib`: `.subckt npn13G2 c b e bn` (4 terminals, substrate `bn`).
+    // Scale the device with `Nx` (emitter count); `m` is a plain subcircuit parameter there.
+    let mut hbt_art = bjt_art(true);
+    hbt_art.push(polyline(
+        &[(-100, -200), (-100, -130), (-40, -130)],
+        StrokeRole::Auxiliary,
+    ));
     let npn = SymbolBuilder::new("ihp:npn13G2", "pdk/ihp-sg13g2", "SiGe HBT npn13G2", "Q")
         .pdk(IHP)
-        .variant("default", MOS_BBOX, bjt_art(true))
+        .variant("default", MOS_BBOX, hbt_art)
         .pin("C", 1, 2, Passive)
         .pin("B", -2, 0, Input)
         .pin("E", 1, -2, Passive)
-        .param("Nx", "1", None, "Number of emitters")
+        .bulk_pin("BN", -1, -2)
+        .param("Nx", "1", None, "Number of emitters (device scaling)")
         .param("m", "1", None, "Parallel multiplier");
     vec![
         mos(
@@ -202,7 +254,7 @@ fn ihp() -> Vec<SymbolDoc> {
             "0.4u",
             true,
         ),
-        sized_netlist(npn, "C B E", "npn13G2", "Nx={Nx} m={m}").build(),
+        sized_netlist_cdl(npn, "C B E BN", "C B E", "npn13G2", "Nx={Nx} m={m}").build(),
         res(
             "rhigh",
             "IHP SG13G2 high-resistance poly resistor",
@@ -210,8 +262,14 @@ fn ihp() -> Vec<SymbolDoc> {
             "0.96u",
         ),
         res("rppd", "IHP SG13G2 p+ poly resistor", "0.5u", "0.5u"),
-        cap("cmim", "cap_cmim", "IHP SG13G2 MIM capacitor", "5u"),
-        cap("rfcmim", "cap_rfcmim", "IHP SG13G2 RF MIM capacitor", "7u"),
+        cap("cmim", "cap_cmim", "IHP SG13G2 MIM capacitor", "5u", false),
+        cap(
+            "rfcmim",
+            "cap_rfcmim",
+            "IHP SG13G2 RF MIM capacitor",
+            "7u",
+            true,
+        ),
         ind("inductor2", "IHP SG13G2 2-terminal inductor", false),
         ind("inductor3", "IHP SG13G2 center-tapped inductor", true),
     ]
@@ -232,6 +290,7 @@ fn sky130() -> Vec<SymbolDoc> {
             fingers: "nf",
             mult: "mult",
             hv: false,
+            native_model: false,
         })
     };
     let mut res_us = res_us_art();
@@ -294,6 +353,8 @@ fn gf180() -> Vec<SymbolDoc> {
             fingers: "nf",
             mult: "m",
             hv: false,
+            // GF180MCU `sm141064`: binned `.model nfet_03v3.<bin> nmos` cards.
+            native_model: true,
         })
     };
     vec![

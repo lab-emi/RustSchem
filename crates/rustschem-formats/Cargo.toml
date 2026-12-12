@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [package]
 name = "rustschem-formats"
 version.workspace = true
@@ -13,6 +14,7 @@ description = "Canonical .rschem/.rsym codecs, clean-room xschem/Qucs-S/SPICE/CD
 rustschem-core.workspace = true
 rustschem-symbols.workspace = true
 rayon.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
