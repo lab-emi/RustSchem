@@ -421,10 +421,10 @@ impl GpuWindowState {
             std::mem::take(&mut full_output.shapes),
             full_output.pixels_per_point,
         );
-        for (id, deltas) in &full_output.textures_delta.set {
-            for delta in deltas {
+        for (id, deltas) in std::mem::take(&mut full_output.textures_delta.set) {
+            for delta in &deltas {
                 self.egui_renderer
-                    .update_texture(&self.device, &self.queue, *id, delta);
+                    .update_texture(&self.device, &self.queue, id, delta);
             }
         }
         let textures_to_free = std::mem::take(&mut full_output.textures_delta.free);
@@ -873,10 +873,12 @@ pub fn drive_panels_frame_headless_with_dock(
     };
     let mut output = egui::FullOutput::default();
     for _ in 0..3 {
+        output.textures_delta.clear();
         output = ctx.run_ui(headless_input(), |ui| {
             draw_workbench_ui(ui, state, dock, &mut bridge);
         });
     }
+    output.textures_delta.clear();
     let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
     (output, primitives)
 }

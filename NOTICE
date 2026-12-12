@@ -65,7 +65,7 @@ is included in RustSchem.
     example IHP SG13G2 `sg13_lv_nmos`, `sg13_lv_pmos`, `npn13G2`, `rhigh`,
     `cmim`) refer to the publicly documented device names of the respective
     open-source PDKs. PDK files are never vendored; they are resolved at run
-    time through environment variables such as `$RUSTEDA_IHP_ROOT`,
+    time through environment variables such as `$RUSTEDA_IHP_PDK_ROOT`,
     `$RUSTEDA_SKY130_ROOT` and `$RUSTEDA_GF180_ROOT`.
 
 ===============================================================================

@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 RustEDA contributors
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Format, Clippy, Tests (headless Lavapipe GPU) & Docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (pinned 1.100.0)
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Install Linux headless GPU (Mesa Vulkan Lavapipe) & windowing dev libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers \
+            libvulkan1 \
+            libx11-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libwayland-dev
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify rustfmt
+        run: cargo fmt --all -- --check
+
+      - name: Verify clippy, default features incl. desktop GUI (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Verify clippy, headless CLI without GUI (-D warnings)
+        run: cargo clippy -p rustschem-cli --no-default-features -- -D warnings
+
+      # A standalone RustSchem checkout has no sibling RustSpice / RustEMS / RustLVS builds, no
+      # RustEMS example Touchstone files and no ngspice. The two opt-ins below make the guarded
+      # tool-backed tests print an explicit `SKIPPED:` line instead of failing. The `--skip` tests
+      # hard-require a live companion engine and have no opt-in:
+      #   RustSpice: interactive_tuner_20_step_latency_under_50ms_and_cancel,
+      #              tuner_applies_sheet_overrides_without_replacing_expressions
+      #   RustLVS:   rustlvs_real_binary_cdl_verification,
+      #              spice_import_auto_layout_cdl_roundtrip_10_circuits
+      #   RustSpice + ngspice raw files: real_raw_files_from_rustspice_and_ngspice,
+      #              ngspice_raw_two_port_selectors
+      #   RustEMS example L_b.s2p: real_rustems_touchstone_and_matrix_roundtrip
+      #   Phase 7 flagship flows (all engines): ihp_ota_and_bandgap, lna_spirals_and_pcb_filter
+      # All of them run live in the RustEDA superproject against `.work/target/<Module>/release/`.
+      - name: Run workspace test suite (headless GPU on Mesa Lavapipe)
+        env:
+          WGPU_BACKEND: vulkan
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          RUSTSCHEM_ALLOW_MISSING_TOOLS: "1"
+          RUSTSCHEM_ALLOW_MISSING_NGSPICE: "1"
+        run: >-
+          cargo test --workspace --
+          --skip interactive_tuner_20_step_latency_under_50ms_and_cancel
+          --skip tuner_applies_sheet_overrides_without_replacing_expressions
+          --skip rustlvs_real_binary_cdl_verification
+          --skip spice_import_auto_layout_cdl_roundtrip_10_circuits
+          --skip real_raw_files_from_rustspice_and_ngspice
+          --skip ngspice_raw_two_port_selectors
+          --skip real_rustems_touchstone_and_matrix_roundtrip
+          --skip ihp_ota_and_bandgap
+          --skip lna_spirals_and_pcb_filter
+
+      - name: Verify rustdoc builds cleanly
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
+  cargo-deny:
+    name: cargo deny (licenses, advisories, bans, sources)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check dependency policy against deny.toml
+        uses: EmbarkStudios/cargo-deny-action@v2

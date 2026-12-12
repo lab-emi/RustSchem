@@ -1,139 +1,218 @@
-# RustSchem
+<p align="center">
+  <img src="docs/assets/rustschem-wordmark.svg" width="360" alt="RustSchem wordmark">
+</p>
 
-**Clean-room, pure-Rust, light-theme-first schematic capture, connectivity-aware editing, multi-simulator orchestration and EM co-simulation for analog/RF IC design, built for both engineers and AI agents.** RustSchem is a module of the [RustEDA](https://github.com/lab-emi/RustEDA) suite (`modules/RustSchem`), licensed Apache-2.0.
+<p align="center">
+  <strong>Clean-room, pure-Rust analog/RF schematic capture for engineers and AI agents. It adds a Paper &amp; Ink publication renderer, connectivity-aware editing, Razavi-style auto-layout, native RustSpice simulation, RustEMS EM co-simulation with a chained adjoint, a scientific plotter, and xschem, Qucs-S, SPICE and CDL interoperability.</strong><br>
+  Measured on one Apple M6 host: 3.34 ms CLI startup · 10.3 ms 4K PNG on CPU · 1.29 ms P50 frame with 25k devices at 3024×1964 (Metal) · 8.09 ms auto-layout · agreement with ngspice-47 to 6.4e-15 on AC<br><br>
+  <a href="docs/index.md">Documentation</a> ·
+  <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
+  <a href="docs/benchmarks.md">Benchmarks</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/cli-and-agents.md">CLI &amp; Agents</a> ·
+  <a href="LICENSE">Apache-2.0</a>
+</p>
 
-> **Status: Phase 0 (scaffolding) of `rustschem_development_plan.md`.** RustSchem cannot draw, netlist or simulate schematics yet. This README describes what exists today; everything else is listed under [Roadmap](#roadmap) and is not implemented.
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/rustschem-banner.svg">
+  <img src="docs/assets/rustschem-banner.gif" width="1200" alt="RustSchem Signal Forge v2 animated pipeline banner">
+</picture>
 
-## What exists in Phase 0
+> **Status (2026-12-12): Phases 0–6 are complete; Phase 7 is in progress.** Phase 7 covers the
+> flagship end-to-end scenarios, the benchmark campaign, the docs and CI. Every number in this
+> README comes from [`docs/benchmarks/receipt.json`](docs/benchmarks/receipt.json), measured on
+> one quiet Apple M6 host by [`benchmarks/run_campaign.py`](benchmarks/run_campaign.py). Each
+> number is labelled **CPU (0% GPU)** or **Apple M6 Metal GPU**. The
+> [goal table](docs/index.md#north-star-goals-verified-status) lists what is verified, what is
+> partial, and what is not claimed yet (the G7 flagships).
 
-| Area | State |
-| --- | --- |
-| Workspace | 8-crate Cargo workspace (`edition = "2024"`, `resolver = "3"`, Rust `1.100.0`, `unsafe_code = "deny"`, Apache-2.0) |
-| Core IR (`rustschem-core`) | Exact `i64` milli-grid coordinates (`mgu`), `D4` rotations/mirrors, generational-arena `SchematicDb`, canonical JSON with a SHA-256 `rev`, `ResourceLimits`, coded `RSCHEM_*` errors, SI parameter expressions, `EditOp` transaction log |
-| Formats (`rustschem-formats`) | Canonical `.rschem` (`rustschem.sheet.v1`) and `.rsym` (`rustschem.symbol.v1`) read/write, external-symbol attribution enforcement |
-| Simulators (`rustschem-sim`) | `rustschem.simulator.v1` manifest schema, 8 built-in manifests, black-box executable discovery and version probing (no simulation runs yet) |
-| CLI (`rustschem`) | `new`, `inspect`, `simulators list`, `simulators probe`, with `rusteda.v1` JSON envelopes |
-| Assets | 3 themes (`assets/themes/`), 8 simulator manifests (`assets/simulators/`) |
-| Fixtures | 5 golden sheets (`fixtures/canonical/`), 6 hostile negative controls (`fixtures/hostile/`) |
+## Why RustSchem
 
-`rustschem-symbols`, `rustschem-layout`, `rustschem-render` and `rustschem-app` are empty stubs for now.
+RustSchem is built for two users at once: a designer who wants textbook-quality figures, and an
+AI agent that needs a structured, scriptable interface with no GUI.
 
-## Clean room and acknowledgments
+- **Publication output.** It renders sheets that look like the figures in Razavi, Allen & Holberg
+  or Gray–Hurst–Lewis–Meyer, using 64 clean-room symbols and exact integer geometry. It writes
+  SVG, vector PDF (no embedded fonts) and 4K PNG with no redrawing in Visio or Inkscape.
+- **An agent-first CLI.** With `--format json`, every command, including `edit`, `erc`, `sim`
+  and `adjoint`, prints one `rusteda.v1` JSON envelope; failures carry a stable `RSCHEM_*` code. An agent can therefore build,
+  check, simulate and size a circuit with no GUI.
+- **Native simulation.** It runs RustSpice and RustEMS natively and any other simulator through
+  a sandboxed TOML plugin.
 
-RustSchem is an independent clean-room implementation. It contains **no** code or assets from GPL/AGPL or competing tools. Those tools are only ever run as black-box binaries, and their file formats are only implemented from public format descriptions. See [`NOTICE`](NOTICE) for the full declaration.
+## Paper & Ink gallery
 
-- **[cascode-ai/analog-canvas](https://github.com/cascode-ai/analog-canvas)**: thanks for the inspiration on connectivity-aware analog schematic editing and Razavi-textbook-quality aesthetics. RustSchem is an independent Apache-2.0 clean-room implementation and contains **zero AGPL-3.0 code or assets** from analog-canvas.
-- **[Qucs-S](https://github.com/ra3xdh/qucs_s)** and **[xschem](https://github.com/StefanSchippers/xschem)**: used only as black-box file-format interoperability targets and benchmark baselines.
-- **Drafting conventions**: Behzad Razavi, *Design of Analog CMOS Integrated Circuits*; Allen & Holberg, *CMOS Analog Circuit Design*; Gray, Hurst, Lewis & Meyer, *Analysis and Design of Analog Integrated Circuits*; IEEE Std 315. Only the conventions are used. No figures were copied.
-- **Third-party assets** (symbol packs, icons, fonts) must declare `source_repo`, `license_spdx`, `copyright` and `attribution_text`. If any of these is missing, loading fails with `RSCHEM_MISSING_ATTRIBUTION`.
+These images were rendered by the release binary during the benchmark campaign, then
+losslessly recompressed. They are not screenshots.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/diff_amp_paper_light.png" alt="IHP SG13G2 differential amplifier with current-mirror load in the Paper &amp; Ink light theme"></td>
+    <td width="50%"><img src="docs/assets/lna_28ghz_em_paper_light.png" alt="28 GHz cascode LNA with RustEMS EM-backed spiral inductors in the Paper &amp; Ink light theme"></td>
+  </tr>
+  <tr>
+    <td><em>Differential amplifier with a current-mirror load (IHP SG13G2). The sheet notes that its sizing is illustrative.</em></td>
+    <td><em>28 GHz cascode LNA. <code>L_g</code>, <code>L_s</code> and <code>L_d</code> are RustEMS EM-backed spirals.</em></td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/bode_paper_light.png" alt="Bode plot of a RustSpice AC sweep of an RC low-pass"></td>
+    <td><img src="docs/assets/smith_28ghz_paper_light.png" alt="Smith chart of the RustEMS-extracted L_b spiral from 1 to 61 GHz"></td>
+  </tr>
+  <tr>
+    <td><em>Bode plot of a real RustSpice AC sweep. The measured −3 dB point is 159,158.778 Hz; the analytic value is 159,154.943 Hz (relative error 2.41e-5).</em></td>
+    <td><em>Smith chart of the <code>L_b.s2p</code> file that RustEMS extracted, 1–61 GHz, with Z/Y grids, VSWR circles and Q circles.</em></td>
+  </tr>
+</table>
+
+## Measured highlights (Apple M6, 2026-12-12)
+
+The host is an Apple M6 (12 cores: 2 Super, 4 Performance, 6 Efficiency) with 32 GiB of memory,
+running macOS 27.2.1. The binary is `rustschem` 0.1.0, built with `cargo build --release` on
+rustc 1.100.0. Each CLI stage is the median of 7 runs of the whole process, including spawn time.
+Full tables and the method are in [docs/benchmarks.md](docs/benchmarks.md).
+
+| Stage | Compute | Result |
+| --- | --- | --- |
+| CLI startup (`--version`, `inspect`) | CPU (0% GPU) | 3.34 ms / 3.45 ms median |
+| Netlist export: 4 sheets × 5 dialects (RustSpice, ngspice, CDL, Spectre, Verilog) | CPU (0% GPU) | 7.97 ms median of the 20 per-cell medians; 8.90 ms is the slowest median. All 20 outputs have the same SHA-256 on every run |
+| Publication render of `diff_amp`: SVG / PDF / 4K PNG (3840×2160) | CPU (0% GPU) | 4.32 / 4.38 / 10.30 ms |
+| Frame benchmark: 600 frames at 3024×1964 with 1k / 10k / 25k devices | **Apple M6 Metal GPU** | P50 0.511 / 0.683 / 1.287 ms (1,955 / 1,465 / 777 FPS). The targets are ≤ 4.0 ms at 1k and ≤ 8.3 ms at 25k |
+| 10,000,000-point waveform (min/max mipmap) | CPU (0% GPU) | 13.571 ms build, 13.779 ms first frame, 0.1717 ms per zoom step (5,825 FPS) |
+| Interactive Tuner: 20 steps on real RustSpice | CPU (0% GPU) | In-process P50 7.886 ms; as a separate CLI process per step, P50 39.709 ms |
+| ERC (12 rules) on 5 golden sheets | CPU (0% GPU) | 3.42–3.71 ms median wall time (0.19–0.27 ms inside the process); 0 errors |
+| `auto-layout` of `diff_amp` / `folded_cascode_ota` | CPU (0% GPU) | 8.09 / 9.18 ms median wall time |
+
+### Same-host black-box comparisons (all CPU, 0% GPU)
+
+**`ngspice-47`** on an RC low-pass (`.op`, `.ac` with 1,001 points, `.tran` with about 4,000
+points):
+
+- RustSpice and ngspice agree to 6.42e-15 on the complex AC `v(out)`, to 0 at the operating
+  point, and to 2.673e-6 on the transient (normalised to the reference maximum).
+- **ngspice is faster on this tiny deck:** 15.87 ms vs 27.46 ms when each is run directly
+  (1.73×). Through `rustschem sim` the figures are 22.97 ms (ngspice) vs 37.81 ms (RustSpice).
+
+**`qucs-s` s26.1.1**, using `qucs-s -n` and `-p` on the same `.sch` file:
+
+| Step | qucs-s | RustSchem | Speed-up |
+| --- | --- | --- | --- |
+| Netlist (RustSchem also imports the `.sch`) | 117.11 ms | 18.05 ms | 6.5× |
+| Print to SVG | 115.33 ms | 4.39 ms | 26.3× |
+| Print to PDF | 133.20 ms | 4.57 ms | 29.2× |
+| Print to PNG | 125.29 ms | 6.78 ms | 18.5× |
+
+The PNG sizes differ: qucs-s writes 567×478 and RustSchem writes 2400×1600. Both netlists have
+the same element set and the same R and C values. There is one known gap: the importer drops the
+large-signal `SIN(...)` part of the `Vac` source and reports it with a diagnostic.
+
+**`xschem`** is `not_installed_on_host`, so no comparison was made.
+
+## Capabilities by phase
+
+| Phase | What it delivered | Gate |
+| --- | --- | --- |
+| 0 | 8-crate workspace; `i64` milli-grid IR (`CoordMgu`); D4 transforms; generational-arena `SchematicDb`; canonical JSON with a SHA-256 `rev`; `ResourceLimits`; 18 `RSCHEM_*` codes; SI parameter expressions | Done |
+| 1 | 64 clean-room symbols (analog, RF/EM, IHP, SKY130, GF180); Paper & Ink 4-backend renderer: SVG, PDF 1.7, Rayon CPU SDF raster and `wgpu` SDF | Done |
+| 2 | Union-find connectivity; 12-rule ERC; analog-aware placer (diff pair, current mirror, cascode, inverter, follower, RC, LC); A* router; 17-op transactions with `--base-rev` CAS | Done |
+| 3 | Netlisting to RustSpice, ngspice, Xyce, Spectre, CDL and Verilog; xschem `.sch`/`.sym` import and export; Qucs-S and SPICE import; IHP, SKY130 and GF180 corners; RustLVS-clean CDL | Done |
+| 4 | SimulationBus; native RustSpice; RustEMS EM blocks with a SHA-256 cache; chained EM + SPICE adjoint; `rustschem.simulator.v1` TOML plugins with a sandbox; `rustschem-expr` (50 functions) | Done |
+| 5 | `winit` + `wgpu` + `egui_dock` workbench (Canvas, Symbols, Inspector, Hierarchy, ERC, Tuner, Console and Plot docks); Interactive Tuner; `rustschem bench` | Done |
+| 6 | Plotter with 7 modes (waveform, Bode, Smith, FFT, eye, sweep, histogram); 10M-point mipmap; RustLVS back-annotation; SPEF annotation; RustLayout `--watch-focus` cross-probing | Done |
+| 7 | Flagship scenarios (IHP OTA + bandgap; 28 GHz LNA + RustEMS); benchmark campaign; docs; CI | **In progress** |
+
+## Quickstart
+
+```sh
+# From modules/RustSchem inside the RustEDA superproject
+CARGO_TARGET_DIR="$PWD/../../.work/target/RustSchem" cargo build --release --bin rustschem
+export PATH="$PWD/../../.work/target/RustSchem/release:$PATH"
+
+S=fixtures/canonical/diff_amp.rschem
+rustschem inspect "$S" --format json                       # rev, counts, nets
+rustschem erc "$S" --strict --format json                  # exit 1 when there are errors
+rustschem auto-layout "$S" --style razavi --symmetry auto --route astar --out /tmp/amp.rschem
+rustschem render /tmp/amp.rschem --out amp.pdf --theme paper-light
+rustschem netlist /tmp/amp.rschem --dialect cdl --out amp.cdl --format json
+rustschem view "$S"                                        # desktop workbench (GPU)
+```
+
+- **Headless builds:** `cargo build --release --no-default-features --bin rustschem` builds
+  without `winit` or `egui`.
+- **Simulators:** RustSpice and RustEMS are found through `$RUSTSCHEM_RUSTSPICE` /
+  `$RUSTSCHEM_RUSTEMS`, the superproject's `.work/target/<Module>/release` directory, or `PATH`.
+- **PDKs:** set `$RUSTEDA_IHP_PDK_ROOT`, `$RUSTEDA_SKY130_ROOT` or `$RUSTEDA_GF180_ROOT`;
+  otherwise RustSchem looks in `$PDK_ROOT`, `./pdks` and `~/pdks`.
+
+See [CLI & Agents](docs/cli-and-agents.md) for every command, payload and exit code.
 
 ## Architecture
 
 ```text
-rustschem-cli ──► rustschem-sim ─────┐
-      │         ► rustschem-formats ─┤
-      │         ► rustschem-render ──┼──► rustschem-core   (i64 mgu IR, D4, arena DB, EditOp, limits, errors)
-rustschem-app ──► rustschem-layout ──┤
-                ► rustschem-symbols ─┘
+rustschem-cli ─┬─► rustschem-app (feature "gui", default) ─► all six library crates below
+               ├─► rustschem-sim ─────► rustschem-formats ─┐
+               ├─► rustschem-render ───────────────────────┤
+               ├─► rustschem-layout ───────────────────────┴─► rustschem-symbols ─► rustschem-core
+               └─► rusteda-compute (shared RustEDA device selection)
 ```
 
-| Crate | Responsibility (Phase 0 state) |
+| Crate | Responsibility |
 | --- | --- |
-| `rustschem-core` | Integer-grid IR, `SchematicDb`, canonical schemas, parameter evaluation, transactions (**implemented**) |
-| `rustschem-formats` | `.rschem` / `.rsym` codecs (**implemented**); xschem / Qucs-S / SPICE import and netlisters (planned) |
-| `rustschem-sim` | Simulator manifests and probing (**implemented**); execution, datasets, `rustschem-expr` (planned) |
-| `rustschem-symbols` | Clean-room Razavi-style symbol library (stub) |
-| `rustschem-layout` | Analog-aware auto-placement and Manhattan A* routing (stub) |
-| `rustschem-render` | Paper & Ink themes, SVG / PDF / PNG / `wgpu` renderers (stub) |
-| `rustschem-app` | `winit` + `wgpu` + `egui_dock` desktop workbench (stub) |
-| `rustschem-cli` | Agent-first `rustschem` binary (**implemented**: `new`, `inspect`, `simulators`) |
+| `rustschem-core` | `CoordMgu` integer geometry, D4 transforms, arena `SchematicDb`, canonical revisions, transactions, union-find connectivity, the 12-rule ERC, limits and errors (no runtime dependencies) |
+| `rustschem-symbols` | 64 clean-room `.rsym` symbols and pack attribution enforcement |
+| `rustschem-layout` | Analog-aware placer, A* router, rubber-band moves, auto-splice, label placement and structural diff |
+| `rustschem-formats` | `.rschem`, xschem, Qucs-S and SPICE import; netlisters for 6 dialects; PDK corners |
+| `rustschem-render` | Paper & Ink display list; SVG, PDF, CPU and `wgpu` backends; the scientific plotter |
+| `rustschem-sim` | SimulationBus, RustSpice and RustEMS drivers, TOML plugins, datasets and `rustschem-expr` |
+| `rustschem-app` | Desktop workbench, Interactive Tuner and cross-probing |
+| `rustschem-cli` | The `rustschem` binary (the `gui` feature is on by default) |
 
-### Data model
+See [Architecture](docs/architecture.md) for the full design.
 
-- **Coordinates**: exact `i64` milli-grid units. `1G = 10,000 mgu = 10 pt` of logical paper, and `1 pt = 1,000 mgu`. `+x` points right and `+y` points up.
-- **Transforms**: the eight `D4` placements, serialized as `R0`, `R90`, `R180`, `R270`, `MX`, `MXR90`, `MY`, `MYR90`.
-- **Sheets** (`*.rschem`): deterministic pretty JSON with `schema = "rustschem.sheet.v1"`. Instances are sorted by `refdes`; wires, junctions, labels, ports and annotations are sorted, and maps have sorted keys. A load → save round-trip is byte-identical, and `rev` is `sha256:` over the canonical bytes.
-- **Symbol ids**: `<pack>:<name>`, for example `ihp:sg13_lv_nmos`, `analog_basic:vdc`, `rf_ems:em_spiral_ind`. A hierarchical block that instantiates a subsheet uses `sheet:<subsheet-name>`.
-- **Nets**: wires connect only at endpoints. A T-junction requires an explicit junction, and labels or ports name nets. A label of kind `supply` is a global rail. A label of kind `ground` is the simulator reference node. `pin_nets` records the intended pin-to-net mapping, which must match geometric connectivity (see [docs/visual-style.md](docs/visual-style.md#7-connectivity-drawing-rules-golden-fixtures)).
+## Documentation
 
-## CLI quickstart
+- [Overview and goal status](docs/index.md)
+- [Architecture](docs/architecture.md)
+- [CLI & Agents](docs/cli-and-agents.md)
+- [Simulators](docs/simulators.md)
+- [Compatibility](docs/compatibility.md)
+- [Visual Style](docs/visual-style.md)
+- [Benchmarks](docs/benchmarks.md) and the [receipt](docs/benchmarks/receipt.json)
 
-Build the binary into the RustEDA superproject's shared target directory so other RustEDA tools can find it:
+## Acknowledgments & Clean-Room Statement
 
-```sh
-# From modules/RustSchem. Use `forge build --release` instead for faster iteration when forge is on PATH.
-CARGO_TARGET_DIR="$PWD/../../.work/target/RustSchem" cargo build --release --bin rustschem
-RUSTSCHEM="$PWD/../../.work/target/RustSchem/release/rustschem"
+RustSchem is an independent clean-room implementation, licensed Apache-2.0. It contains **no**
+code, symbols, fonts or other assets copied from GPL or AGPL projects, or from any competing
+tool:
 
-# Create a blank canonical sheet
-"$RUSTSCHEM" new amp.rschem --pdk ihp-sg13g2 --format json
+- External tools are only ever run as **black-box binaries**, in separate processes.
+- External file formats are implemented only from **public format descriptions** and from files
+  we wrote ourselves.
 
-# Inspect a golden fixture (rev hash, counts, evaluated sheet parameters, hierarchy, EM blocks)
-"$RUSTSCHEM" inspect fixtures/canonical/diff_amp.rschem
-"$RUSTSCHEM" inspect fixtures/canonical/lna_28ghz_em.rschem --em --hierarchy --format json
+The full declaration is in [`NOTICE`](NOTICE).
 
-# List built-in simulator manifests, then probe which ones are installed on this host
-"$RUSTSCHEM" simulators list
-"$RUSTSCHEM" simulators probe --format json
-
-# Hostile inputs fail with a structured diagnostic and exit code 2 (never a panic)
-"$RUSTSCHEM" inspect fixtures/hostile/cyclic_params.rschem --format json   # RSCHEM_PARAM_CYCLE
-```
-
-These global flags work with every subcommand: `--device <auto|cpu|gpu|metal|cuda>` (defaults to `$RUSTEDA_DEVICE`), `--threads <N>` (`0` means all cores), `--format <text|json>`, `--timing` (`wall_ms` is `null` by default for determinism), `-q`, `-v` and `-V`.
-
-Exit codes:
-
-- `0`: success.
-- `1`: an electrical, simulation or measurement failure.
-- `2`: invalid input, a revision conflict, an exceeded resource limit or an unavailable adapter.
-
-Simulators are found through an environment variable (`$RUSTSCHEM_RUSTSPICE`, `$RUSTSCHEM_RUSTEMS`, `$RUSTSCHEM_NGSPICE`, …), then the relative `.work/target/<Module>/release/<bin>`, then `$PATH`. Never use absolute local paths. PDKs are located through `$RUSTEDA_IHP_ROOT`, `$RUSTEDA_SKY130_ROOT` and `$RUSTEDA_GF180_ROOT`.
-
-## Fixtures
-
-| Golden sheet (`fixtures/canonical/`) | Content |
-| --- | --- |
-| `diff_amp.rschem` | IHP SG13G2 NMOS pair, PMOS current-mirror load, tail mirror, `C_L`. Analyses: OP, AC, TRAN |
-| `folded_cascode_ota.rschem` | Folded-cascode OTA with a bias mirror, a cascode mirror load and `C_L`. Analyses: OP, AC, NOISE |
-| `bandgap.rschem` | Banba-style bandgap: `npn13G2` Q1/Q2 (1:N), ratioed `rhigh`, op-amp loop. Analyses: OP, DC temperature sweep, DC supply sweep |
-| `ring_osc.rschem` | 5-stage ring built from 5 instances of the hierarchical subsheet `inv`. Analysis: TRAN |
-| `lna_28ghz_em.rschem` | 28 GHz cascode LNA. `L_g`, `L_s` and `L_d` are RustEMS EM-backed spirals; `P1`/`P2` are 50 Ω ports. Analyses: SP 1–50 GHz, TRAN |
-
-Every golden sheet has the following properties:
-
-- It is already in canonical form, so load → save reproduces the file byte for byte.
-- Its geometry is symmetric Razavi-style on the integer grid.
-- Its wires, junctions, labels and ports produce exactly the connectivity declared in `pin_nets`.
-
-Device sizing is illustrative and has **not** been verified in a simulator. The LNA's EM `source`/`ports` paths are relative to the RustSchem workspace root and point to the tracked RustEMS 28 GHz example spirals (`../RustEMS/examples/ihp_28ghz_lna_rsi/evolved/`).
-
-| Hostile control (`fixtures/hostile/`) | Expected diagnostic |
-| --- | --- |
-| `malformed.rschem` (truncated JSON) | `RSCHEM_INVALID_JSON` |
-| `unknown_schema.rschem` (`rustschem.sheet.v99`) | `RSCHEM_UNSUPPORTED_SCHEMA` |
-| `cyclic_params.rschem` (`A = B + 1`, `B = A + 1`) | `RSCHEM_PARAM_CYCLE` |
-| `coord_overflow.rschem` (origin `x = 9e18` mgu) | `RSCHEM_COORD_OVERFLOW` |
-| `cyclic_hierarchy.rschem` (subsheet `inv` contains a subsheet named `inv`) | `RSCHEM_CYCLIC_HIERARCHY` |
-| `missing_attribution.rsym` (`attribution: null`, loaded as external) | `RSCHEM_MISSING_ATTRIBUTION` |
-
-## Simulators and themes
-
-- `assets/simulators/*.toml` contains the built-in `rustschem.simulator.v1` manifests for `rustspice`, `rustems`, `ngspice`, `xyce`, `spectre`, `rustsim`, `palace` and `openems`. They mirror `builtin_simulator_manifests()` field for field. The plan's custom plugins go in `.rustschem/simulators/<name>.toml` (per project) or `~/.config/rustschem/simulators/<name>.toml` (per user); loading them is not implemented yet. Arguments are expanded as an argv array and never passed through a shell.
-- `assets/themes/` contains `paper_light.toml` (the default Paper & Ink theme), `publication_bw.toml` and `signal_forge_dark.toml`. The visual specification is in [docs/visual-style.md](docs/visual-style.md).
-
-## Roadmap
-
-These phases come from `rustschem_development_plan.md`, and **none is implemented yet**:
-
-1. Clean-room symbol library and the SVG / PDF / PNG / `wgpu` renderers.
-2. Connectivity extraction, ERC, analog-aware auto-layout and routing, and the `edit`/`erc`/`auto-layout`/`diff` commands.
-3. Netlisters and xschem / Qucs-S / SPICE / CDL interoperability.
-4. Simulator execution, RustSpice and RustEMS co-simulation, and `rustschem-expr`.
-5. The desktop workbench.
-6. The plotting workbench and cross-probing.
-7. Flagship end-to-end receipts.
+- **[analog-canvas](https://github.com/cascode-ai/analog-canvas)** (cascode-ai): thank you for
+  the inspiration on connectivity-aware analog schematic editing and Razavi-textbook-quality
+  drafting aesthetics. RustSchem is an independent Apache-2.0 clean-room implementation and
+  contains **zero AGPL-3.0 code or assets** from analog-canvas. No source was read, translated
+  or copied.
+- **[Qucs-S](https://github.com/ra3xdh/qucs_s)**: thank you for a long-standing open RF/analog
+  schematic environment. It is used only as a black-box `.sch` interoperability target and as a
+  same-host benchmark baseline.
+- **[xschem](https://github.com/StefanSchippers/xschem)**: thank you for the de facto open
+  analog schematic format of the SKY130, GF180 and IHP communities. RustSchem implements
+  `file_version` 1.0–1.3 `.sch`/`.sym` from the public format description and never runs TCL.
+- **Drafting conventions**, used for conventions only, with no figures copied:
+  - Behzad Razavi, *Design of Analog CMOS Integrated Circuits*;
+  - Phillip E. Allen and Douglas R. Holberg, *CMOS Analog Circuit Design*;
+  - Paul R. Gray, Paul J. Hurst, Stephen H. Lewis and Robert G. Meyer, *Analysis and Design of
+    Analog Integrated Circuits*;
+  - IEEE Std 315 and IEC 60617 graphic symbols.
+- **Third-party symbol packs, icons and fonts** must declare `source_repo`, `license_spdx`,
+  `copyright` and `attribution_text`. If any of these is missing, loading fails with
+  `RSCHEM_MISSING_ATTRIBUTION`.
 
 ## License
 
-Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+RustSchem is licensed under Apache-2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+Contributions follow the RustEDA rules: clean-room only, honest status reporting, deterministic
+integer units, `#![deny(unsafe_code)]`, and DCO-signed commits.

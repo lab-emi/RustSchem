@@ -1,0 +1,8 @@
+nav:
+  - Overview: index.md
+  - Architecture: architecture.md
+  - CLI & Agents: cli-and-agents.md
+  - Simulators: simulators.md
+  - Compatibility: compatibility.md
+  - Visual Style: visual-style.md
+  - Benchmarks: benchmarks.md
