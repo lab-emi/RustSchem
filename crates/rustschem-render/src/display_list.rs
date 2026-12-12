@@ -420,10 +420,10 @@ impl DisplayList {
         }
     }
 
-    /// Expand dashed capsules into concrete dash sub-segments so CPU, GPU, and PDF render dashes identically.
+    /// Expand dashed geometric capsules (wires, symbols, borders) without text glyph strokes.
     #[must_use]
-    pub fn expanded_capsules_with_text(&self) -> Vec<CapsulePrim> {
-        let mut out = Vec::with_capacity(self.capsules.len() + self.texts.len() * 12);
+    pub fn expanded_geometry_capsules(&self) -> Vec<CapsulePrim> {
+        let mut out = Vec::with_capacity(self.capsules.len());
         for c in &self.capsules {
             if c.dashed {
                 emit_dashed_capsule(*c, DASH_MGU, GAP_MGU, &mut out);
@@ -431,6 +431,13 @@ impl DisplayList {
                 out.push(*c);
             }
         }
+        out
+    }
+
+    /// Expand dashed capsules into concrete dash sub-segments so CPU, GPU, and PDF render dashes identically.
+    #[must_use]
+    pub fn expanded_capsules_with_text(&self) -> Vec<CapsulePrim> {
+        let mut out = self.expanded_geometry_capsules();
         self.append_text_capsules(&mut out);
         out
     }

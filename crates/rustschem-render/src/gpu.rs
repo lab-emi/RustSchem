@@ -151,9 +151,12 @@ struct Camera {
     padding: u32,
 }
 
+const TEXT_LOD_MIN_PX: f64 = 4.5;
+
 #[derive(Debug)]
 struct Batch {
     layer: LayerGroup,
+    is_text: bool,
     pipeline: wgpu::RenderPipeline,
     bindings: wgpu::BindGroup,
     instances: Range<u32>,
@@ -164,6 +167,7 @@ struct Scene {
     world_anchor: [f64; 2],
     background: wgpu::Color,
     grid: GridSpec,
+    max_text_cap_mgu: f64,
     batches: Vec<Batch>,
 }
 
@@ -253,6 +257,7 @@ impl GpuRenderer {
         let mut batches = Vec::new();
         self.upload(
             &mut batches,
+            false,
             &self.triangles,
             &list.triangles,
             |t| t.layer,
@@ -266,8 +271,9 @@ impl GpuRenderer {
         )?;
         self.upload(
             &mut batches,
+            false,
             &self.capsules,
-            &list.expanded_capsules_with_text(),
+            &list.expanded_geometry_capsules(),
             |c| c.layer,
             |c| Capsule {
                 a: local(c.p0),
@@ -278,6 +284,20 @@ impl GpuRenderer {
         )?;
         self.upload(
             &mut batches,
+            true,
+            &self.capsules,
+            &list.expanded_text_capsules(),
+            |c| c.layer,
+            |c| Capsule {
+                a: local(c.p0),
+                b: local(c.p1),
+                width: c.width_mgu as f32,
+                color: u32::from_le_bytes(c.color.0),
+            },
+        )?;
+        self.upload(
+            &mut batches,
+            false,
             &self.circles,
             &list.circles,
             |c| c.layer,
@@ -289,13 +309,19 @@ impl GpuRenderer {
                 filled: u32::from(c.filled),
             },
         )?;
-        // Stable sort preserves triangles, strokes (including text), then circles within a layer.
+        // Stable sort preserves triangles, geometric strokes, text strokes, then circles within a layer.
         batches.sort_by_key(|batch| batch.layer);
+        let max_text_cap_mgu = list
+            .texts
+            .iter()
+            .map(|t| t.size_pt * 1_000.0)
+            .fold(0.0_f64, f64::max);
         let [r, g, b, a] = premultiplied(list.background).map(|v| f64::from(v) / 255.0);
         self.scene = Some(Scene {
             world_anchor,
             background: wgpu::Color { r, g, b, a },
             grid: list.grid,
+            max_text_cap_mgu,
             batches,
         });
         Ok(())
@@ -304,6 +330,7 @@ impl GpuRenderer {
     fn upload<T, P: bytemuck::Pod>(
         &self,
         batches: &mut Vec<Batch>,
+        is_text: bool,
         pipeline: &wgpu::RenderPipeline,
         source: &[T],
         layer_of: impl Fn(&T) -> LayerGroup,
@@ -357,6 +384,7 @@ impl GpuRenderer {
         for (layer, instances) in ranges {
             batches.push(Batch {
                 layer,
+                is_text,
                 instances,
                 pipeline: pipeline.clone(),
                 bindings: bindings.clone(),
@@ -411,7 +439,11 @@ impl GpuRenderer {
                 pass.set_bind_group(0, &self.grid_bindings, &[]);
                 pass.draw(0..3, 0..1);
             }
+            let show_text = scene.max_text_cap_mgu / vp.mgu_per_px >= TEXT_LOD_MIN_PX;
             for batch in &scene.batches {
+                if batch.is_text && !show_text {
+                    continue;
+                }
                 pass.set_pipeline(&batch.pipeline);
                 pass.set_bind_group(0, &batch.bindings, &[]);
                 pass.draw(0..4, batch.instances.clone());

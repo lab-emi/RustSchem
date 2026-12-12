@@ -11,6 +11,25 @@ description = "Native Paper & Ink light-theme schematic & scientific plotting de
 
 [dependencies]
 rustschem-core.workspace = true
+rustschem-symbols.workspace = true
+rustschem-layout.workspace = true
+rustschem-formats.workspace = true
+rustschem-sim.workspace = true
+rustschem-render.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+egui_dock.workspace = true
+egui_extras.workspace = true
+pollster.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

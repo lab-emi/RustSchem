@@ -91,7 +91,13 @@ Getting Started:
   # Extract / cache EM blocks, chained EM+SPICE adjoint, and dataset measurements:
   rustschem em-extract amp.rschem --refdes L_g --fit-spice --overlay --format json
   rustschem adjoint amp.rschem --target 'db(s21)' --with-em --em-params L_g=params.json --format json
-  rustschem measure out.raw --expr 'max(db(v(out)))' --format json";
+  rustschem measure out.raw --expr 'max(db(v(out)))' --format json
+
+  # Interactive Paper & Ink desktop workbench (winit + wgpu + egui_dock), RustLayout cross-probe:
+  rustschem view fixtures/canonical/diff_amp.rschem --theme paper_light --watch-focus focus.json
+
+  # Headless Retina GPU frame benchmark (scripted pan/zoom over generated hierarchical sheets):
+  rustschem bench --devices 1000,25000 --frames 600 --width 3024 --height 1964 --format json";
 
 const METADATA_ON_CPU: &str = "metadata command runs on CPU";
 const SIM_DELEGATED: &str =
@@ -501,6 +507,41 @@ enum Commands {
         #[arg(long)]
         plot: Option<String>,
     },
+    /// Launch the interactive Paper & Ink desktop workbench (requires the default `gui` feature).
+    View {
+        /// Sheet to open (`.rschem`, or an xschem / Qucs-S `.sch` / SPICE deck to import).
+        sheet: Option<PathBuf>,
+        /// UI theme (`paper_light`, `publication_bw`, `signal_forge_dark`, `light`, `dark`).
+        #[arg(long, default_value = "paper_light")]
+        theme: String,
+        /// RustLayout-compatible cross-probe focus JSON polled for changes (every 150 ms).
+        #[arg(long, value_name = "FOCUS.json")]
+        watch_focus: Option<PathBuf>,
+        /// Keyboard shortcut preset (`modern` or `xschem` / `virtuoso`).
+        #[arg(long, default_value = "modern")]
+        keymap: String,
+    },
+    /// Headless GPU frame benchmark over generated hierarchical analog sheets.
+    Bench {
+        /// Leaf device counts to benchmark (comma-separated).
+        #[arg(long, value_delimiter = ',', default_values_t = [1_000_usize, 25_000])]
+        devices: Vec<usize>,
+        /// Scripted pan / zoom frames per device count (each synchronized with the GPU).
+        #[arg(long, default_value_t = 600)]
+        frames: usize,
+        /// Render target width in physical pixels.
+        #[arg(long, default_value_t = 3024)]
+        width: u32,
+        /// Render target height in physical pixels.
+        #[arg(long, default_value_t = 1964)]
+        height: u32,
+        /// Render theme (`paper_light`, `publication_bw`, `signal_forge_dark`).
+        #[arg(long, default_value = "paper_light")]
+        theme: String,
+        /// Also write the `rusteda.v1` JSON report to this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -629,6 +670,8 @@ impl Commands {
             Self::EmExtract { .. } => ("em-extract", EM_DELEGATED),
             Self::Adjoint(_) => ("adjoint", SIM_DELEGATED),
             Self::Measure { .. } => ("measure", "measurement evaluation runs on CPU"),
+            Self::View { .. } => ("view", "interactive workbench renders through wgpu"),
+            Self::Bench { .. } => ("bench", "GPU benchmark requires a wgpu adapter"),
         }
     }
 }
@@ -1211,6 +1254,30 @@ fn main() -> ExitCode {
             exprs,
             plot,
         } => run_measure(&ctx, &dataset, &exprs, plot.as_deref()),
+        Commands::View {
+            sheet,
+            theme,
+            watch_focus,
+            keymap,
+        } => run_view(&ctx, sheet, &theme, watch_focus, &keymap),
+        Commands::Bench {
+            devices,
+            frames,
+            width,
+            height,
+            theme,
+            out,
+        } => run_bench(
+            &ctx,
+            &BenchArgs {
+                devices,
+                frames,
+                width,
+                height,
+                theme,
+                out,
+            },
+        ),
     };
     result.unwrap_or_else(|e| {
         let device = e.device.unwrap_or_else(|| ctx.cpu(cpu_reason));
@@ -2841,5 +2908,584 @@ fn run_measure(ctx: &Ctx, dataset: &Path, exprs: &[String], plot: Option<&str>) 
         ctx.cpu("measurement evaluation runs on CPU"),
         payload,
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------------------------
+// `view`: interactive desktop workbench
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(feature = "gui")]
+#[derive(Debug, Serialize)]
+struct ViewPayload {
+    sheet: Option<String>,
+    theme: &'static str,
+    keymap: &'static str,
+    watch_focus: Option<String>,
+}
+
+fn gpu_report(choice: DeviceChoice) -> DeviceReport {
+    DeviceReport {
+        requested: DeviceReport::requested_str(choice),
+        selected: "gpu",
+        gpu_used: true,
+        fallback_reason: matches!(choice, DeviceChoice::Cpu | DeviceChoice::Cuda)
+            .then_some("rendering always runs on the wgpu adapter"),
+    }
+}
+
+#[cfg(feature = "gui")]
+fn run_view(
+    ctx: &Ctx,
+    sheet: Option<PathBuf>,
+    theme: &str,
+    watch_focus: Option<PathBuf>,
+    keymap: &str,
+) -> CmdResult {
+    use rustschem_app::{KeymapProfile, LaunchConfig, UiThemePreset, run_app};
+
+    let theme = UiThemePreset::parse(theme)?;
+    let keymap = KeymapProfile::parse(keymap)?;
+    if let Some(path) = &sheet
+        && !path.is_file()
+    {
+        return Err(SchemError::NotFound {
+            kind: "sheet",
+            name: path.display().to_string(),
+        }
+        .into());
+    }
+    let payload = ViewPayload {
+        sheet: sheet.as_deref().map(path_str),
+        theme: theme.as_str(),
+        keymap: match keymap {
+            KeymapProfile::Modern => "modern",
+            KeymapProfile::XschemVirtuoso => "xschem",
+        },
+        watch_focus: watch_focus.as_deref().map(path_str),
+    };
+    run_app(LaunchConfig {
+        initial_file: sheet,
+        theme,
+        watch_focus,
+        keymap,
+    })
+    .map_err(|err| CmdError {
+        err,
+        device: Some(gpu_report(ctx.device)),
+    })?;
+    ctx.emit("view", true, "ok", gpu_report(ctx.device), payload);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_view(
+    _ctx: &Ctx,
+    _sheet: Option<PathBuf>,
+    _theme: &str,
+    _watch_focus: Option<PathBuf>,
+    _keymap: &str,
+) -> CmdResult {
+    Err(SchemError::InvalidOp(
+        "GUI support was disabled at build time (`--no-default-features`); rebuild \
+         rustschem-cli with the default `gui` feature to use `rustschem view`"
+            .to_owned(),
+    )
+    .into())
+}
+
+// ---------------------------------------------------------------------------------------------
+// `bench`: headless GPU frame benchmark
+// ---------------------------------------------------------------------------------------------
+
+/// Leaf devices per generated analog cell (5T OTA + bias source + RC load).
+const BENCH_CELL_DEVICES: usize = 8;
+/// Upper bound on generated leaf devices per benchmark point.
+const BENCH_MAX_DEVICES: usize = 250_000;
+/// Upper bound on benchmark frames.
+const BENCH_MAX_FRAMES: usize = 100_000;
+
+#[derive(Debug)]
+struct BenchArgs {
+    devices: Vec<usize>,
+    frames: usize,
+    width: u32,
+    height: u32,
+    theme: String,
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BenchResult {
+    devices: usize,
+    instances: usize,
+    hierarchical_blocks: usize,
+    cells: usize,
+    wires: usize,
+    junctions: usize,
+    labels: usize,
+    primitives_count: usize,
+    capsules: usize,
+    circles: usize,
+    triangles: usize,
+    text_runs: usize,
+    build_ms: f64,
+    upload_ms: f64,
+    p50_ms: f64,
+    p95_ms: f64,
+    mean_ms: f64,
+    fps_p50: f64,
+    adapter_name: String,
+    backend: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BenchPayload {
+    width: u32,
+    height: u32,
+    frames: usize,
+    theme: String,
+    adapter_name: String,
+    backend: String,
+    build_profile: &'static str,
+    results: Vec<BenchResult>,
+}
+
+/// Counts of the generated benchmark sheet.
+#[derive(Debug, Clone, Copy, Default)]
+struct BenchSheetStats {
+    devices: usize,
+    hierarchical_blocks: usize,
+    cells: usize,
+}
+
+const fn g(v: i64) -> i64 {
+    v * rustschem_core::GRID_STEP_MGU
+}
+
+fn bench_pt(ox: i64, oy: i64, x: i64, y: i64) -> rustschem_core::PointI64 {
+    rustschem_core::PointI64::new(ox + g(x), oy + g(y))
+}
+
+fn bench_device(
+    refdes: String,
+    symbol: &str,
+    origin: rustschem_core::PointI64,
+    transform: rustschem_core::TransformD4,
+    params: &[(&str, &str)],
+) -> rustschem_core::InstanceRec {
+    rustschem_core::InstanceRec {
+        refdes,
+        symbol: symbol.to_owned(),
+        subsheet: None,
+        variant: None,
+        origin,
+        transform,
+        params: params
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        pin_nets: BTreeMap::new(),
+        label_offset: None,
+        em_block: None,
+        spice_ignore: false,
+        lvs_ignore: false,
+        locked: false,
+    }
+}
+
+fn bench_wire(db: &mut SchematicDb, ox: i64, oy: i64, pts: &[(i64, i64)]) {
+    for w in pts.windows(2) {
+        db.add_wire(rustschem_core::WireRec {
+            p0: bench_pt(ox, oy, w[0].0, w[0].1),
+            p1: bench_pt(ox, oy, w[1].0, w[1].1),
+            net_hint: None,
+            bus_width: 1,
+            locked: false,
+        });
+    }
+}
+
+fn bench_label(
+    db: &mut SchematicDb,
+    name: String,
+    pos: rustschem_core::PointI64,
+    kind: rustschem_core::LabelKind,
+) {
+    db.add_label(rustschem_core::NetLabelRec {
+        name,
+        pos,
+        kind,
+        bus_width: 1,
+        orientation: None,
+    });
+}
+
+/// Add tiled analog cell number `k` (5T OTA `M`, bias `I`, `R`/`C` load) at `(ox, oy)`,
+/// placing at most `limit` devices with flat sheet-wide annotation (`M1..M5` in cell 0,
+/// `M6..M10` in cell 1, ...). Returns the devices placed.
+fn add_bench_cell(
+    db: &mut SchematicDb,
+    k: usize,
+    ox: i64,
+    oy: i64,
+    limit: usize,
+) -> SchemResult<usize> {
+    use rustschem_core::{JunctionRec, LabelKind, TransformD4};
+
+    let mos_n = [("w", "4u"), ("l", "180n")];
+    let mos_p = [("w", "8u"), ("l", "180n")];
+    let devices: [(char, usize, &str, (i64, i64), TransformD4, &[(&str, &str)]);
+        BENCH_CELL_DEVICES] = [
+        (
+            'M',
+            1,
+            "analog_basic:nmos_4t",
+            (-3, 0),
+            TransformD4::R0,
+            &mos_n,
+        ),
+        (
+            'M',
+            2,
+            "analog_basic:nmos_4t",
+            (3, 0),
+            TransformD4::My,
+            &mos_n,
+        ),
+        (
+            'M',
+            3,
+            "analog_basic:pmos_4t",
+            (-3, 5),
+            TransformD4::R0,
+            &mos_p,
+        ),
+        (
+            'M',
+            4,
+            "analog_basic:pmos_4t",
+            (3, 5),
+            TransformD4::My,
+            &mos_p,
+        ),
+        (
+            'M',
+            5,
+            "analog_basic:nmos_4t",
+            (-1, -5),
+            TransformD4::R0,
+            &[("w", "8u"), ("l", "360n")],
+        ),
+        (
+            'I',
+            1,
+            "analog_basic:idc",
+            (-6, -3),
+            TransformD4::R0,
+            &[("dc", "20u")],
+        ),
+        (
+            'R',
+            1,
+            "analog_basic:res",
+            (8, 1),
+            TransformD4::R0,
+            &[("r", "10k")],
+        ),
+        (
+            'C',
+            1,
+            "analog_basic:cap",
+            (8, -4),
+            TransformD4::R0,
+            &[("c", "250f")],
+        ),
+    ];
+    let placed = limit.min(BENCH_CELL_DEVICES);
+    for (letter, n, symbol, (x, y), xf, params) in devices.iter().take(placed) {
+        let per_cell = if *letter == 'M' { 5 } else { 1 };
+        db.add_instance(bench_device(
+            format!("{letter}{}", k * per_cell + n),
+            symbol,
+            bench_pt(ox, oy, *x, *y),
+            *xf,
+            params,
+        ))?;
+    }
+    let prefix = k.to_string();
+    // Drains to the PMOS mirror, the diode tie, the tail node and the output RC load.
+    bench_wire(db, ox, oy, &[(-2, 2), (-2, 3)]);
+    bench_wire(db, ox, oy, &[(2, 2), (2, 3)]);
+    bench_wire(db, ox, oy, &[(-2, 3), (-5, 3), (-5, 5)]);
+    bench_wire(db, ox, oy, &[(-5, 5), (-5, 9), (5, 9), (5, 5)]);
+    bench_wire(db, ox, oy, &[(-2, -2), (2, -2)]);
+    bench_wire(db, ox, oy, &[(0, -2), (0, -3)]);
+    bench_wire(db, ox, oy, &[(2, 3), (8, 3)]);
+    bench_wire(db, ox, oy, &[(8, -1), (8, -2)]);
+    // Rails, bias and inputs.
+    bench_wire(db, ox, oy, &[(-2, 7), (2, 7)]);
+    bench_wire(db, ox, oy, &[(0, -7), (8, -7), (8, -6)]);
+    bench_wire(db, ox, oy, &[(-3, -5), (-6, -5)]);
+    bench_wire(db, ox, oy, &[(-5, 0), (-7, 0)]);
+    bench_wire(db, ox, oy, &[(5, 0), (6, 0)]);
+    for (x, y) in [(-2, 3), (0, -2), (2, 3)] {
+        db.add_junction(JunctionRec {
+            pos: bench_pt(ox, oy, x, y),
+            explicit: true,
+        });
+    }
+    bench_label(db, "VDD".into(), bench_pt(ox, oy, 0, 7), LabelKind::Supply);
+    bench_label(
+        db,
+        "VDD".into(),
+        bench_pt(ox, oy, -6, -1),
+        LabelKind::Supply,
+    );
+    bench_label(db, "VSS".into(), bench_pt(ox, oy, 0, -7), LabelKind::Ground);
+    // An OTA bank shares its differential input pair; each cell drives its own output net.
+    bench_label(db, "VIP".into(), bench_pt(ox, oy, -7, 0), LabelKind::Local);
+    bench_label(db, "VIN".into(), bench_pt(ox, oy, 6, 0), LabelKind::Local);
+    bench_label(
+        db,
+        format!("out_{prefix}"),
+        bench_pt(ox, oy, 6, 3),
+        LabelKind::Local,
+    );
+    Ok(placed)
+}
+
+/// Generate a realistic hierarchical analog sheet with exactly `devices` leaf devices: a grid of
+/// tiled 8-device OTA cells (wires, junctions, supply / local labels), plus one hierarchical
+/// `sheet:OTA_CELL` block per row whose subsheet holds the same cell behind four ports.
+fn generate_bench_sheet(
+    devices: usize,
+    width: u32,
+    height: u32,
+) -> SchemResult<(SchematicDb, BenchSheetStats)> {
+    use rustschem_core::{PinDirection, PortRec};
+
+    const PITCH_X: i64 = 20;
+    const PITCH_Y: i64 = 22;
+    let mut db = SchematicDb::new(format!("bench_{devices}"), Some("generic".into()));
+    db.description = Some(format!(
+        "Generated benchmark: {devices} leaf devices in tiled 5T-OTA cells"
+    ));
+
+    let mut cell = SchematicDb::new("OTA_CELL", Some("generic".into()));
+    add_bench_cell(&mut cell, 0, 0, 0, BENCH_CELL_DEVICES)?;
+    for (name, direction, (x, y)) in [
+        ("INP", PinDirection::Input, (-7, 0)),
+        ("INN", PinDirection::Input, (6, 0)),
+        ("OUT", PinDirection::Output, (8, 3)),
+        ("IB", PinDirection::Input, (-6, -1)),
+    ] {
+        cell.add_port(PortRec {
+            name: name.into(),
+            direction,
+            pos: bench_pt(0, 0, x, y),
+            bus_width: 1,
+            orientation: None,
+        });
+    }
+    db.subsheets.insert("OTA_CELL".into(), cell);
+
+    let cells = devices.div_ceil(BENCH_CELL_DEVICES).max(1);
+    let aspect = f64::from(width.max(1)) / f64::from(height.max(1));
+    let cols = ((cells as f64 * aspect * PITCH_Y as f64 / PITCH_X as f64)
+        .sqrt()
+        .ceil() as usize)
+        .clamp(1, cells);
+    let mut stats = BenchSheetStats {
+        cells,
+        ..BenchSheetStats::default()
+    };
+    let mut remaining = devices;
+    for k in 0..cells {
+        let (col, row) = ((k % cols) as i64, (k / cols) as i64);
+        let (ox, oy) = (g(col * PITCH_X), -g(row * PITCH_Y));
+        let placed = add_bench_cell(&mut db, k, ox, oy, remaining)?;
+        remaining -= placed;
+        stats.devices += placed;
+        if col as usize + 1 == cols || k + 1 == cells {
+            // Hierarchical block at the end of each row, wired to the last cell's output.
+            let bx = ox + g(PITCH_X);
+            let mut block = bench_device(
+                format!("X{row}"),
+                "sheet:OTA_CELL",
+                bench_pt(bx, oy, 0, 0),
+                rustschem_core::TransformD4::R0,
+                &[],
+            );
+            block.subsheet = Some("OTA_CELL".into());
+            db.add_instance(block)?;
+            stats.hierarchical_blocks += 1;
+        }
+    }
+    Ok((db, stats))
+}
+
+fn run_bench(ctx: &Ctx, args: &BenchArgs) -> CmdResult {
+    let gpu_err = |err: SchemError| CmdError {
+        err,
+        device: Some(gpu_report(ctx.device)),
+    };
+    if ctx.device == DeviceChoice::Cpu {
+        return Err(SchemError::InvalidOp(
+            "`rustschem bench` measures the wgpu renderer; `--device cpu` is not supported".into(),
+        )
+        .into());
+    }
+    if args.devices.is_empty()
+        || args
+            .devices
+            .iter()
+            .any(|&d| d == 0 || d > BENCH_MAX_DEVICES)
+    {
+        return Err(SchemError::InvalidOp(format!(
+            "--devices expects counts in 1..={BENCH_MAX_DEVICES}"
+        ))
+        .into());
+    }
+    if args.frames == 0 || args.frames > BENCH_MAX_FRAMES {
+        return Err(
+            SchemError::InvalidOp(format!("--frames expects 1..={BENCH_MAX_FRAMES}")).into(),
+        );
+    }
+    if !(16..=16_384).contains(&args.width) || !(16..=16_384).contains(&args.height) {
+        return Err(
+            SchemError::InvalidOp("--width / --height expect 16..=16384 pixels".into()).into(),
+        );
+    }
+    let palette = ThemePalette::builtin(&args.theme)?;
+    let opts = RenderOptions::default();
+    let symbols = SymbolLibrary::builtin();
+    let mut renderer = GpuContext::new_headless()
+        .and_then(GpuRenderer::new)
+        .map_err(gpu_err)?;
+    let (adapter_name, backend) = (
+        renderer.ctx.info.adapter_name.clone(),
+        renderer.ctx.info.backend.clone(),
+    );
+
+    let mut results = Vec::with_capacity(args.devices.len());
+    for &devices in &args.devices {
+        let t_build = Instant::now();
+        let (db, stats) = generate_bench_sheet(devices, args.width, args.height)?;
+        let dl = build_display_list(&db, &symbols, &palette, &opts)?;
+        let build_ms = t_build.elapsed().as_secs_f64() * 1e3;
+        if !dl.unknown_symbols.is_empty() {
+            return Err(SchemError::InvalidOp(format!(
+                "benchmark sheet references unknown symbols: {:?}",
+                dl.unknown_symbols
+            ))
+            .into());
+        }
+        let text_capsules = dl
+            .expanded_capsules_with_text()
+            .len()
+            .saturating_sub(dl.capsules.len());
+        let vp = Viewport::fit_bounds(dl.bounds_mgu, args.width, args.height, 0.04);
+        let t_bench = Instant::now();
+        let gpu = renderer
+            .bench_gpu_frames(&dl, &vp, args.frames)
+            .map_err(gpu_err)?;
+        let wall_ms = t_bench.elapsed().as_secs_f64() * 1e3;
+        let upload_ms = (wall_ms - gpu.mean_ms * args.frames as f64).max(0.0);
+        let primitives_count =
+            dl.capsules.len() + dl.circles.len() + dl.triangles.len() + text_capsules;
+        results.push(BenchResult {
+            devices: stats.devices,
+            instances: db.instances.len(),
+            hierarchical_blocks: stats.hierarchical_blocks,
+            cells: stats.cells,
+            wires: db.wires.len(),
+            junctions: db.junctions.len(),
+            labels: db.labels.len(),
+            primitives_count,
+            capsules: dl.capsules.len(),
+            circles: dl.circles.len(),
+            triangles: dl.triangles.len(),
+            text_runs: dl.texts.len(),
+            build_ms,
+            upload_ms,
+            p50_ms: gpu.p50_ms,
+            p95_ms: gpu.p95_ms,
+            mean_ms: gpu.mean_ms,
+            fps_p50: if gpu.p50_ms > 0.0 {
+                1_000.0 / gpu.p50_ms
+            } else {
+                f64::INFINITY
+            },
+            adapter_name: gpu.adapter_name,
+            backend: gpu.backend,
+        });
+    }
+
+    let payload = BenchPayload {
+        width: args.width,
+        height: args.height,
+        frames: args.frames,
+        theme: palette.name.clone(),
+        adapter_name,
+        backend,
+        build_profile: if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+        results,
+    };
+    if let Some(out) = &args.out {
+        let envelope = Envelope {
+            schema: "rusteda.v1",
+            ok: true,
+            status: "ok",
+            command: "bench",
+            device: gpu_report(ctx.device),
+            wall_ms: ctx.wall_ms(),
+            payload: Some(&payload),
+            diagnostic: None,
+        };
+        let json = serde_json::to_string_pretty(&envelope)
+            .map_err(|e| SchemError::Io(format!("bench report JSON: {e}")))?;
+        if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir).map_err(|e| io_err(dir, &e))?;
+        }
+        fs::write(out, json).map_err(|e| io_err(out, &e))?;
+    }
+    if ctx.text() {
+        println!(
+            "GPU bench: {} ({}), {}x{} px, {} frames, theme {}, {} build",
+            payload.adapter_name,
+            payload.backend,
+            payload.width,
+            payload.height,
+            payload.frames,
+            payload.theme,
+            payload.build_profile
+        );
+        println!(
+            "{:>8} {:>10} {:>10} {:>10} {:>9} {:>9} {:>9} {:>9}",
+            "devices", "prims", "build_ms", "upload_ms", "p50_ms", "p95_ms", "mean_ms", "fps_p50"
+        );
+        for r in &payload.results {
+            println!(
+                "{:>8} {:>10} {:>10.1} {:>10.1} {:>9.3} {:>9.3} {:>9.3} {:>9.0}",
+                r.devices,
+                r.primitives_count,
+                r.build_ms,
+                r.upload_ms,
+                r.p50_ms,
+                r.p95_ms,
+                r.mean_ms,
+                r.fps_p50
+            );
+        }
+        if let Some(out) = &args.out {
+            println!("report: {}", out.display());
+        }
+    }
+    ctx.emit("bench", true, "ok", gpu_report(ctx.device), payload);
     Ok(ExitCode::SUCCESS)
 }
