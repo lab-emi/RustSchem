@@ -1099,6 +1099,7 @@ dependencies = [
  "rusteda-compute",
  "rustschem-core",
  "rustschem-formats",
+ "rustschem-layout",
  "rustschem-render",
  "rustschem-sim",
  "rustschem-symbols",
@@ -1131,7 +1132,12 @@ dependencies = [
 name = "rustschem-layout"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash 2.1.2",
  "rustschem-core",
+ "rustschem-formats",
+ "rustschem-symbols",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

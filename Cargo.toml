@@ -24,6 +24,7 @@ repository = "https://github.com/lab-emi/RustSchem"
 [workspace.dependencies]
 rustschem-core = { path = "crates/rustschem-core" }
 rustschem-symbols = { path = "crates/rustschem-symbols" }
+rustschem-layout = { path = "crates/rustschem-layout" }
 rustschem-formats = { path = "crates/rustschem-formats" }
 rustschem-sim = { path = "crates/rustschem-sim" }
 rustschem-render = { path = "crates/rustschem-render" }

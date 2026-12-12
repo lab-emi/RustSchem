@@ -5,7 +5,9 @@
 //! and atomic transaction engine for `RustSchem`.
 
 pub mod arena;
+pub mod connectivity;
 pub mod db;
+pub mod erc;
 pub mod error;
 pub mod geom;
 pub mod limits;
@@ -17,7 +19,16 @@ pub use arena::{
     AnnotationId, Arena, EmBlockId, InstId, JunctionId, LabelId, NetId, PinId, PortId, SheetId,
     SimConfigId, SlotId, SymbolId, WireId,
 };
+pub use connectivity::{
+    ConnectivityGraph, ExtractedNet, PinRef, ResolvedPin, extract_connectivity,
+};
 pub use db::SchematicDb;
+pub use erc::{
+    ERC_BUS_WIDTH_MISMATCH, ERC_CONFLICTING_NET_NAMES, ERC_CYCLIC_HIERARCHY, ERC_DANGLING_WIRE,
+    ERC_DUPLICATE_REFDES, ERC_EM_PORT_MISMATCH, ERC_FLOATING_INPUT, ERC_MISSING_BULK,
+    ERC_SUPPLY_SHORT, ERC_UNCONNECTED_PIN, ERC_UNKNOWN_MODEL, ERC_UNRESOLVED_PARAM,
+    ErcInstanceInfo, ErcReport, check_erc,
+};
 pub use error::{Diagnostic, SchemError, SchemResult, Severity};
 pub use geom::{CoordMgu, GRID_STEP_MGU, PointI64, RectI64, SUBGRID_MGU, TransformD4};
 pub use limits::ResourceLimits;
