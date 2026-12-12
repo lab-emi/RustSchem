@@ -19,7 +19,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use rusteda_compute::device::DeviceChoice;
 use rustschem_core::{
     Diagnostic, EditBatch, ErcReport, ResourceLimits, SchemError, SchemResult, SchematicDb,
-    Severity, TransactionLog, resolve_all_params,
+    Severity, TransactionLog, parse_si_number, resolve_all_params,
 };
 use rustschem_formats::{
     ImportResult, NetlistDialect, NetlistOptions, PdkKind, ProcessCorner, export_xschem_str,
@@ -32,8 +32,8 @@ use rustschem_layout::{
 };
 use rustschem_render::{
     CrossingStyle, DeviceOpBadge, DisplayList, ErcOverlayMarker, GpuContext, GpuRenderer,
-    OverlayData, RenderOptions, ThemePalette, Viewport, build_display_list, render_cpu_rgba,
-    write_pdf_file, write_svg_file,
+    OverlayData, PlotKind, PlotSummary as FigureSummary, RenderOptions, ThemePalette, Viewport,
+    build_display_list, render_cpu_rgba, write_pdf_file, write_plot_file, write_svg_file,
 };
 use rustschem_sim::bus::ChainedEmGradient;
 use rustschem_sim::plugin::{
@@ -48,6 +48,48 @@ use rustschem_sim::{
 };
 use rustschem_symbols::SymbolLibrary;
 use serde::Serialize;
+
+// The cross-probe / plot-spec engine is egui-free and shared with the desktop workbench. GUI
+// builds link it from `rustschem-app`; headless (`--no-default-features`) builds compile the very
+// same source file, so `plot`, `lvs`, and `spef-annotate` behave identically in both.
+#[cfg(feature = "gui")]
+use rustschem_app::cross_probe;
+
+#[cfg(not(feature = "gui"))]
+#[allow(dead_code)]
+#[path = "../../rustschem-app/src/cross_probe.rs"]
+mod cross_probe;
+
+/// Headless stand-in for `rustschem_app::state`: the RustLayout-compatible cross-probe payload
+/// (field-for-field identical JSON) used by the shared cross-probe engine.
+#[cfg(not(feature = "gui"))]
+#[allow(dead_code)]
+mod state {
+    use serde::{Deserialize, Serialize};
+
+    /// Highlight box compatible 1:1 with `RustLayout --watch-focus <focus.json>`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CrossProbeHighlight {
+        pub bbox_dbu: [i64; 4],
+        #[serde(default)]
+        pub label: String,
+        #[serde(default)]
+        pub color: Option<String>,
+    }
+
+    /// Bidirectional cross-probe JSON payload compatible 1:1 with `RustLayout --watch-focus`.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CrossProbeFocus {
+        #[serde(default)]
+        pub bbox_dbu: Option<[i64; 4]>,
+        #[serde(default)]
+        pub layers: Vec<String>,
+        #[serde(default)]
+        pub highlights: Vec<CrossProbeHighlight>,
+        #[serde(default)]
+        pub message: Option<String>,
+    }
+}
 
 const AFTER_HELP: &str = "\
 Getting Started:
@@ -93,6 +135,16 @@ Getting Started:
   rustschem adjoint amp.rschem --target 'db(s21)' --with-em --em-params L_g=params.json --format json
   rustschem measure out.raw --expr 'max(db(v(out)))' --format json
 
+  # Publication scientific plots (waveform, bode, smith, fft, eye, sweep, histogram) to SVG/PDF/PNG:
+  rustschem plot rc.raw --kind bode --expr 'v(out)' --out rc_bode.pdf --format json
+  rustschem plot L_b.s2p --kind smith --expr s11 --expr s22 --out smith.png --format json
+
+  # RustLVS layout-vs-schematic with crimson back-annotation (exit 1 on mismatch):
+  rustschem lvs ota.rschem --layout ota_layout.spice --pdk ihp-sg13g2 --out-svg ota_lvs.svg --format json
+
+  # RustRCX SPEF parasitic badges and a post-layout RC deck snippet:
+  rustschem spef-annotate ota.rschem --spef ota.spef --out-svg ota_rc.svg --out-rc ota_rc.inc --format json
+
   # Interactive Paper & Ink desktop workbench (winit + wgpu + egui_dock), RustLayout cross-probe:
   rustschem view fixtures/canonical/diff_amp.rschem --theme paper_light --watch-focus focus.json
 
@@ -104,6 +156,8 @@ const SIM_DELEGATED: &str =
     "orchestration runs on CPU; device selection is delegated to the simulator subprocess";
 const EM_DELEGATED: &str =
     "orchestration runs on CPU; device selection is delegated to the rustems subprocess";
+const LVS_DELEGATED: &str =
+    "netlisting runs on CPU; comparison is delegated to the rustlvs subprocess";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum CliDevice {
@@ -507,6 +561,12 @@ enum Commands {
         #[arg(long)]
         plot: Option<String>,
     },
+    /// Publication scientific plot of a `.raw` / `.sNp` / `.csv` dataset to SVG / PDF / PNG.
+    Plot(Box<PlotArgs>),
+    /// Run RustLVS (layout SPICE vs. the sheet's CDL) and back-annotate mismatches (exit 1).
+    Lvs(Box<LvsArgs>),
+    /// Annotate RustRCX SPEF per-net parasitic C / R on the sheet; emit a post-layout RC snippet.
+    SpefAnnotate(Box<SpefAnnotateArgs>),
     /// Launch the interactive Paper & Ink desktop workbench (requires the default `gui` feature).
     View {
         /// Sheet to open (`.rschem`, or an xschem / Qucs-S `.sch` / SPICE deck to import).
@@ -599,6 +659,105 @@ struct SimArgs {
 }
 
 #[derive(clap::Args, Debug)]
+struct PlotArgs {
+    /// Dataset file (`.raw`, `.sNp`, `.csv`).
+    dataset: PathBuf,
+    /// Plot mode (`waveform`, `bode`, `smith`, `fft`, `eye`, `sweep`, `histogram`).
+    #[arg(long, default_value = "waveform")]
+    kind: String,
+    /// `rustschem-expr` trace formula (repeatable; default: node voltages, or S11 / S22).
+    #[arg(long = "expr")]
+    exprs: Vec<String>,
+    /// Active plot block by index or (case-insensitive) name substring.
+    #[arg(long)]
+    plot: Option<String>,
+    /// Figure theme (`paper_light`, `publication_bw`, `signal_forge_dark`).
+    #[arg(long, default_value = "paper_light")]
+    theme: String,
+    /// Figure title (default `<Kind>: <plot name>`).
+    #[arg(long)]
+    title: Option<String>,
+    /// Figure width in pixels.
+    #[arg(long, default_value_t = 1200)]
+    width: u32,
+    /// Figure height in pixels.
+    #[arg(long, default_value_t = 720)]
+    height: u32,
+    /// Dual cursor X1 (SI suffixes allowed, e.g. `2u`); requires `--x2`.
+    #[arg(long, allow_hyphen_values = true)]
+    x1: Option<String>,
+    /// Dual cursor X2; requires `--x1`.
+    #[arg(long, allow_hyphen_values = true)]
+    x2: Option<String>,
+    /// Eye-diagram unit interval in seconds (default: estimated from mid-level crossings).
+    #[arg(long)]
+    ui: Option<String>,
+    /// Histogram bin count.
+    #[arg(long, default_value_t = 24)]
+    bins: usize,
+    /// Histogram lower specification limit (yield / Cpk).
+    #[arg(long, allow_hyphen_values = true)]
+    spec_low: Option<String>,
+    /// Histogram upper specification limit (yield / Cpk).
+    #[arg(long, allow_hyphen_values = true)]
+    spec_high: Option<String>,
+    /// Hide the Smith-chart admittance (Y) grid.
+    #[arg(long, default_value_t = false)]
+    no_admittance: bool,
+    /// Output figure (`.svg`, `.pdf`, or `.png`).
+    #[arg(long)]
+    out: PathBuf,
+}
+
+#[derive(clap::Args, Debug)]
+struct LvsArgs {
+    /// Path to the `.rschem` sheet (netlisted to CDL for the schematic side).
+    sheet: PathBuf,
+    /// Extracted layout SPICE netlist.
+    #[arg(long)]
+    layout: PathBuf,
+    /// PDK (`ihp-sg13g2`, `sky130A`, `gf180mcuD`; default: the sheet's PDK).
+    #[arg(long)]
+    pdk: Option<String>,
+    /// Top cell compared by RustLVS (default: the sheet name).
+    #[arg(long)]
+    top: Option<String>,
+    /// Directory for the generated CDL (default `.work/rustschem/lvs/<sheet>`).
+    #[arg(long)]
+    work_dir: Option<PathBuf>,
+    /// Write the back-annotation overlay JSON (`rustschem render --results` compatible).
+    #[arg(long)]
+    out_overlay: Option<PathBuf>,
+    /// Render the annotated sheet (`.svg`, `.pdf`, or `.png`).
+    #[arg(long)]
+    out_svg: Option<PathBuf>,
+    /// Render theme for `--out-svg`.
+    #[arg(long, default_value = "paper_light")]
+    theme: String,
+}
+
+#[derive(clap::Args, Debug)]
+struct SpefAnnotateArgs {
+    /// Path to the `.rschem` sheet.
+    sheet: PathBuf,
+    /// IEEE 1481 SPEF file (e.g. from RustRCX).
+    #[arg(long)]
+    spef: PathBuf,
+    /// Write the badge overlay JSON (`rustschem render --results` compatible).
+    #[arg(long)]
+    out_overlay: Option<PathBuf>,
+    /// Render the annotated sheet (`.svg`, `.pdf`, or `.png`).
+    #[arg(long)]
+    out_svg: Option<PathBuf>,
+    /// Write a SPICE snippet with lumped `C_par_<net>` caps (and series `R_par` notes).
+    #[arg(long)]
+    out_rc: Option<PathBuf>,
+    /// Render theme for `--out-svg`.
+    #[arg(long, default_value = "paper_light")]
+    theme: String,
+}
+
+#[derive(clap::Args, Debug)]
 struct AdjointArgs {
     /// Path to the `.rschem` sheet.
     sheet: PathBuf,
@@ -670,6 +829,9 @@ impl Commands {
             Self::EmExtract { .. } => ("em-extract", EM_DELEGATED),
             Self::Adjoint(_) => ("adjoint", SIM_DELEGATED),
             Self::Measure { .. } => ("measure", "measurement evaluation runs on CPU"),
+            Self::Plot(_) => ("plot", "scientific plot rendering runs on CPU"),
+            Self::Lvs(_) => ("lvs", LVS_DELEGATED),
+            Self::SpefAnnotate(_) => ("spef-annotate", "SPEF annotation runs on CPU"),
             Self::View { .. } => ("view", "interactive workbench renders through wgpu"),
             Self::Bench { .. } => ("bench", "GPU benchmark requires a wgpu adapter"),
         }
@@ -1254,6 +1416,9 @@ fn main() -> ExitCode {
             exprs,
             plot,
         } => run_measure(&ctx, &dataset, &exprs, plot.as_deref()),
+        Commands::Plot(args) => run_plot(&ctx, &args),
+        Commands::Lvs(args) => run_lvs(&ctx, &args),
+        Commands::SpefAnnotate(args) => run_spef_annotate(&ctx, &args),
         Commands::View {
             sheet,
             theme,
@@ -2822,6 +2987,28 @@ fn measure_result(expr: &str, value: &ExprValue) -> MeasureResult {
     }
 }
 
+/// Resolve a plot block by index or (case-insensitive) name substring.
+fn select_plot_block(ds: &rustschem_sim::SimDataset, sel: &str) -> SchemResult<usize> {
+    let plots = &ds.plots;
+    match sel.trim().parse::<usize>() {
+        Ok(i) if i < plots.len() => Ok(i),
+        Ok(i) => Err(SchemError::NotFound {
+            kind: "plot",
+            name: i.to_string(),
+        }),
+        Err(_) => {
+            let low = sel.trim().to_ascii_lowercase();
+            plots
+                .iter()
+                .position(|p| p.plot_name.to_ascii_lowercase().contains(&low))
+                .ok_or_else(|| SchemError::NotFound {
+                    kind: "plot",
+                    name: sel.to_owned(),
+                })
+        }
+    }
+}
+
 fn run_measure(ctx: &Ctx, dataset: &Path, exprs: &[String], plot: Option<&str>) -> CmdResult {
     let ext = dataset
         .extension()
@@ -2847,28 +3034,7 @@ fn run_measure(ctx: &Ctx, dataset: &Path, exprs: &[String], plot: Option<&str>) 
         )
     };
     if let Some(sel) = plot {
-        let plots = &expr_ctx.dataset.plots;
-        let idx = match sel.trim().parse::<usize>() {
-            Ok(i) if i < plots.len() => i,
-            Ok(i) => {
-                return Err(SchemError::NotFound {
-                    kind: "plot",
-                    name: i.to_string(),
-                }
-                .into());
-            }
-            Err(_) => {
-                let low = sel.trim().to_ascii_lowercase();
-                plots
-                    .iter()
-                    .position(|p| p.plot_name.to_ascii_lowercase().contains(&low))
-                    .ok_or_else(|| SchemError::NotFound {
-                        kind: "plot",
-                        name: sel.to_owned(),
-                    })?
-            }
-        };
-        expr_ctx.active_plot = idx;
+        expr_ctx.active_plot = select_plot_block(&expr_ctx.dataset, sel)?;
     }
     let limits = ExprEvalLimits::default();
     let mut results = Vec::with_capacity(exprs.len());
@@ -2906,6 +3072,434 @@ fn run_measure(ctx: &Ctx, dataset: &Path, exprs: &[String], plot: Option<&str>) 
         true,
         "ok",
         ctx.cpu("measurement evaluation runs on CPU"),
+        payload,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6: `plot`, `lvs`, `spef-annotate`
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+struct PlotTracePayload {
+    name: String,
+    points: usize,
+    complex: bool,
+    envelope_bins: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct PlotCmdPayload {
+    dataset: String,
+    format: &'static str,
+    kind: &'static str,
+    out: String,
+    out_format: String,
+    theme: String,
+    width: u32,
+    height: u32,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_plot: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plot_name: Option<String>,
+    expressions: Vec<String>,
+    traces: Vec<PlotTracePayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eye_unit_interval_s: Option<f64>,
+    summary: FigureSummary,
+}
+
+fn dataset_format(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if ext.len() >= 3 && ext.starts_with('s') && ext.ends_with('p') {
+        "touchstone"
+    } else if ext == "csv" {
+        "csv"
+    } else {
+        "raw"
+    }
+}
+
+fn parse_si_arg(flag: &str, value: Option<&str>) -> SchemResult<Option<f64>> {
+    value
+        .map(|v| {
+            parse_si_number(v.trim())
+                .map_err(|e| SchemError::InvalidOp(format!("--{flag} `{v}`: {e}")))
+                .and_then(|x| {
+                    if x.is_finite() {
+                        Ok(x)
+                    } else {
+                        Err(SchemError::InvalidOp(format!("--{flag} must be finite")))
+                    }
+                })
+        })
+        .transpose()
+}
+
+fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
+    let kind = PlotKind::parse(&args.kind)?;
+    let theme = ThemePalette::builtin(&args.theme)?;
+    if !args.dataset.is_file() {
+        return Err(SchemError::NotFound {
+            kind: "dataset",
+            name: path_str(&args.dataset),
+        }
+        .into());
+    }
+    let meta = fs::metadata(&args.dataset).map_err(|e| io_err(&args.dataset, &e))?;
+    ctx.limits.check_usize(
+        "file_bytes",
+        usize::try_from(meta.len()).unwrap_or(usize::MAX),
+        ctx.limits.max_file_bytes,
+    )?;
+    let ds = cross_probe::load_dataset_file(&args.dataset)?;
+    let plot = args
+        .plot
+        .as_deref()
+        .map(|sel| select_plot_block(&ds, sel))
+        .transpose()?;
+    let cursors = match (
+        parse_si_arg("x1", args.x1.as_deref())?,
+        parse_si_arg("x2", args.x2.as_deref())?,
+    ) {
+        (Some(a), Some(b)) => Some((a, b)),
+        (None, None) => None,
+        _ => {
+            return Err(
+                SchemError::InvalidOp("--x1 and --x2 must be given together".into()).into(),
+            );
+        }
+    };
+    let eye_ui_s = parse_si_arg("ui", args.ui.as_deref())?;
+    if eye_ui_s.is_some_and(|u| u <= 0.0) {
+        return Err(SchemError::InvalidOp("--ui must be positive".into()).into());
+    }
+    if !(2..=4_096).contains(&args.bins) {
+        return Err(SchemError::InvalidOp("--bins must be within 2..=4096".into()).into());
+    }
+    let req = cross_probe::PlotRequest {
+        kind,
+        expressions: args.exprs.clone(),
+        plot,
+        width_px: args.width.clamp(64, 16_384),
+        height_px: args.height.clamp(64, 16_384),
+        title: args.title.clone(),
+        cursors,
+        eye_ui_s,
+        hist_bins: args.bins,
+        hist_spec_low: parse_si_arg("spec-low", args.spec_low.as_deref())?,
+        hist_spec_high: parse_si_arg("spec-high", args.spec_high.as_deref())?,
+        smith_show_admittance: !args.no_admittance,
+    };
+    let build = cross_probe::build_plot_spec_from_dataset(Some(&ds), &req);
+    if !build.errors.is_empty() {
+        return Err(SchemError::InvalidOp(format!(
+            "plot formula error: {}",
+            build.errors.join("; ")
+        ))
+        .into());
+    }
+    let spec = build.spec;
+    if spec.real_series.is_empty() && spec.complex_series.is_empty() {
+        return Err(SchemError::InvalidOp(format!(
+            "no plottable traces for `{}` in {} (pass --expr)",
+            kind.as_str(),
+            path_str(&args.dataset)
+        ))
+        .into());
+    }
+    let summary = write_plot_file(&args.out, &spec, &theme)?;
+    let traces = spec
+        .real_series
+        .iter()
+        .map(|s| PlotTracePayload {
+            name: s.name.clone(),
+            points: s.y.len(),
+            complex: false,
+            envelope_bins: s.envelope.len(),
+        })
+        .chain(spec.complex_series.iter().map(|s| PlotTracePayload {
+            name: s.name.clone(),
+            points: s.values.len(),
+            complex: true,
+            envelope_bins: 0,
+        }))
+        .collect();
+    let payload = PlotCmdPayload {
+        dataset: path_str(&args.dataset),
+        format: dataset_format(&args.dataset),
+        kind: kind.as_str(),
+        out: path_str(&args.out),
+        out_format: args
+            .out
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+        theme: theme.name.clone(),
+        width: spec.width_px,
+        height: spec.height_px,
+        title: spec.title.clone(),
+        active_plot: build.plot_index,
+        plot_name: build
+            .plot_index
+            .and_then(|i| ds.plots.get(i))
+            .map(|p| p.plot_name.clone()),
+        expressions: build.expressions,
+        traces,
+        eye_unit_interval_s: spec.eye_unit_interval_s,
+        summary,
+    };
+    if ctx.text() {
+        println!(
+            "plotted {} ({}) -> {} [{} trace(s), theme={}]",
+            payload.dataset,
+            payload.kind,
+            payload.out,
+            payload.traces.len(),
+            payload.theme
+        );
+        if let Some(b) = &payload.summary.bode {
+            println!(
+                "  DC gain {:.3} dB, BW {:?} Hz, UGBW {:?} Hz, PM {:?} deg, GM {:?} dB",
+                b.dc_gain_db, b.bw_3db_hz, b.ugbw_hz, b.phase_margin_deg, b.gain_margin_db
+            );
+        }
+        for c in &payload.summary.cursors {
+            println!(
+                "  {}: dX={:.6e} dY={:.6e} RMS={:.6e} Avg={:.6e}",
+                c.series_name, c.dx, c.dy, c.rms, c.avg
+            );
+        }
+    }
+    ctx.emit(
+        "plot",
+        true,
+        "ok",
+        ctx.cpu("scientific plot rendering runs on CPU"),
+        payload,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Render `db` with `overlays` to `out` (`.svg` / `.pdf` / `.png`).
+fn render_annotated(
+    ctx: &Ctx,
+    db: &SchematicDb,
+    symbols: &SymbolLibrary,
+    palette: &ThemePalette,
+    overlays: &OverlayData,
+    out: &Path,
+) -> Result<&'static str, CmdError> {
+    let opts = RenderOptions {
+        overlays: overlays.clone(),
+        ..RenderOptions::default()
+    };
+    let dl = build_display_list(db, symbols, palette, &opts)?;
+    let vp = Viewport::fit_bounds(dl.bounds_mgu, 1600, 1000, 0.08);
+    let (fmt_label, _) = export_display_list(out, &dl, &vp, ctx.device)?;
+    Ok(fmt_label)
+}
+
+fn write_overlay_json(path: &Path, overlay: &OverlayData) -> SchemResult<()> {
+    let mut json = serde_json::to_string_pretty(overlay)
+        .map_err(|e| SchemError::InvalidJson(e.to_string()))?;
+    json.push('\n');
+    write_text_atomic(path, &json)
+}
+
+#[derive(Debug, Serialize)]
+struct LvsPayload {
+    sheet: String,
+    layout: String,
+    pdk: String,
+    top: String,
+    matched: bool,
+    verdict: &'static str,
+    mismatch_count: usize,
+    mismatches: Vec<cross_probe::LvsMismatchItem>,
+    markers: Vec<ErcOverlayMarker>,
+    cdl: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_overlay: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_svg: Option<String>,
+    overlay: OverlayData,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rustlvs: Option<serde_json::Value>,
+}
+
+fn run_lvs(ctx: &Ctx, args: &LvsArgs) -> CmdResult {
+    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    let palette = ThemePalette::builtin(&args.theme)?;
+    let pdk = match &args.pdk {
+        Some(p) => PdkKind::parse(p)?,
+        None => cross_probe::infer_sheet_pdk(&db),
+    };
+    let work_dir = args.work_dir.clone().unwrap_or_else(|| {
+        let stem = args
+            .sheet
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sheet");
+        Path::new(".work").join("rustschem").join("lvs").join(stem)
+    });
+    let symbols = SymbolLibrary::builtin();
+    let report = cross_probe::run_rustlvs_and_back_annotate(
+        &db,
+        &symbols,
+        &args.layout,
+        pdk,
+        args.top.as_deref(),
+        &work_dir,
+    )?;
+    if let Some(path) = &args.out_overlay {
+        write_overlay_json(path, &report.overlay)?;
+    }
+    if let Some(out) = &args.out_svg {
+        render_annotated(ctx, &db, &symbols, &palette, &report.overlay, out)?;
+    }
+    let matched = report.matched;
+    let payload = LvsPayload {
+        sheet: path_str(&args.sheet),
+        layout: path_str(&args.layout),
+        pdk: report.pdk.clone(),
+        top: report.top.clone(),
+        matched,
+        verdict: if matched { "clean" } else { "mismatch" },
+        mismatch_count: report.mismatches.len(),
+        markers: report.overlay.erc_markers.clone(),
+        cdl: path_str(&report.cdl_path),
+        out_overlay: args.out_overlay.as_deref().map(path_str),
+        out_svg: args.out_svg.as_deref().map(path_str),
+        rustlvs: serde_json::from_str(report.raw_stdout.trim()).ok(),
+        mismatches: report.mismatches,
+        overlay: report.overlay,
+    };
+    if ctx.text() {
+        println!(
+            "LVS {} vs {} ({} top {}): {}",
+            payload.sheet,
+            payload.layout,
+            payload.pdk,
+            payload.top,
+            if matched {
+                "CLEAN".to_owned()
+            } else {
+                format!("{} MISMATCH(ES)", payload.mismatch_count)
+            }
+        );
+        for m in &payload.mismatches {
+            println!("  {}: {}", m.kind, m.message);
+        }
+    }
+    let status = if matched { "ok" } else { "lvs_mismatch" };
+    ctx.emit("lvs", matched, status, ctx.cpu(LVS_DELEGATED), payload);
+    Ok(if matched {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct SpefNetPayload {
+    net: String,
+    total_cap_f: f64,
+    total_res_ohm: f64,
+    cap_count: usize,
+    res_count: usize,
+    badge: String,
+    on_sheet: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct SpefPayload {
+    sheet: String,
+    spef: String,
+    design: String,
+    cap_unit_f: f64,
+    res_unit_ohm: f64,
+    net_count: usize,
+    annotated: usize,
+    total_cap_f: f64,
+    total_res_ohm: f64,
+    nets: Vec<SpefNetPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_overlay: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_svg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    out_rc: Option<String>,
+}
+
+fn run_spef_annotate(ctx: &Ctx, args: &SpefAnnotateArgs) -> CmdResult {
+    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    let palette = ThemePalette::builtin(&args.theme)?;
+    let text = read_text_bounded(&args.spef, &ctx.limits)?;
+    let spef = cross_probe::parse_spef_str(&text)?;
+    let symbols = SymbolLibrary::builtin();
+    let overlay = cross_probe::build_spef_overlay_with(&db, &symbols, &spef);
+    if let Some(path) = &args.out_overlay {
+        write_overlay_json(path, &overlay)?;
+    }
+    if let Some(out) = &args.out_svg {
+        render_annotated(ctx, &db, &symbols, &palette, &overlay, out)?;
+    }
+    if let Some(path) = &args.out_rc {
+        write_text_atomic(path, &cross_probe::build_post_layout_rc_snippet(&spef))?;
+    }
+    let nets: Vec<SpefNetPayload> = spef
+        .nets
+        .values()
+        .map(|n| SpefNetPayload {
+            net: n.net_name.clone(),
+            total_cap_f: n.total_cap_f,
+            total_res_ohm: n.total_res_ohm,
+            cap_count: n.cap_count,
+            res_count: n.res_count,
+            badge: cross_probe::spef_badge_text(n),
+            on_sheet: overlay
+                .node_voltages
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case(n.net_name.trim())),
+        })
+        .collect();
+    let payload = SpefPayload {
+        sheet: path_str(&args.sheet),
+        spef: path_str(&args.spef),
+        design: spef.design.clone(),
+        cap_unit_f: spef.cap_unit_f,
+        res_unit_ohm: spef.res_unit_ohm,
+        net_count: nets.len(),
+        annotated: nets.iter().filter(|n| n.on_sheet).count(),
+        total_cap_f: nets.iter().map(|n| n.total_cap_f).sum(),
+        total_res_ohm: nets.iter().map(|n| n.total_res_ohm).sum(),
+        nets,
+        out_overlay: args.out_overlay.as_deref().map(path_str),
+        out_svg: args.out_svg.as_deref().map(path_str),
+        out_rc: args.out_rc.as_deref().map(path_str),
+    };
+    if ctx.text() {
+        println!(
+            "SPEF {} (`{}`): {} nets, {} annotated on {}",
+            payload.spef, payload.design, payload.net_count, payload.annotated, payload.sheet
+        );
+        for n in &payload.nets {
+            println!("  {}: {}", n.net, n.badge);
+        }
+    }
+    ctx.emit(
+        "spef-annotate",
+        true,
+        "ok",
+        ctx.cpu("SPEF annotation runs on CPU"),
         payload,
     );
     Ok(ExitCode::SUCCESS)

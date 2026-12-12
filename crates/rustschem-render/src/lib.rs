@@ -17,6 +17,7 @@ pub mod gpu;
 pub mod math_text;
 pub mod pdf;
 mod placement;
+pub mod plot;
 mod shaders;
 pub mod svg;
 pub mod theme;
@@ -30,6 +31,12 @@ pub use display_list::{
 pub use gpu::{GpuAdapterInfo, GpuBenchStats, GpuContext, GpuRenderer};
 pub use math_text::{MathSpan, MathTextRun, ScriptPos, format_si_display};
 pub use pdf::{render_pdf_bytes, write_pdf_file};
+pub use plot::{
+    BodeMetrics, ComplexSeries, CursorReadout, DualCursorSpec, EyeMetrics, FftMetrics,
+    HistogramMetrics, PlotEnvelopeBin, PlotKind, PlotMipMap, PlotSpec, PlotSummary, RealSeries,
+    SmithPointReadout, compute_bode_metrics, compute_cursor_readout, render_plot_pdf,
+    render_plot_rgba, render_plot_svg, smith_point_readout, write_plot_file,
+};
 pub use svg::{render_svg_string, write_svg_file};
 pub use theme::{CrossingStyle, ResolvedStroke, Rgba8, THEME_SCHEMA_V1, ThemePalette};
 pub use vector_font::{

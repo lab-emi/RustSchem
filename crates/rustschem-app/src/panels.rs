@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: 2026 RustEDA contributors
 
 //! `egui_dock` Paper & Ink desktop workbench panels, top Simulation Bar, fuzzy symbol palette
-//! with live vector thumbnails, live ERC/Inspector/Hierarchy/Tuner/Console docks, and Credits.
+//! with live vector thumbnails, live ERC/Inspector/Hierarchy/Tuner/Console/Plot docks, Credits,
+//! click-to-probe (`v(net)` / `i(inst.pin)` into the Plot dock), and the RustLayout / RustLVS /
+//! RustRCX (SPEF) cross-probe actions.
 //!
 //! Everything here is immediate-mode UI over [`WorkbenchState`]; it never blocks. Host-level
 //! work that must run outside an `egui` pass (native `rfd` file dialogs, quitting) is queued on
@@ -27,11 +29,18 @@ use rustschem_core::{
     GRID_STEP_MGU, InstanceRec, ParamSchema, PointI64, RectI64, SchemResult, SchematicDb, Severity,
     StrokeRole, SymbolDoc, SymbolPrimitive, TransformD4,
 };
+use rustschem_layout::extract_sheet_connectivity;
 use rustschem_render::{
-    DisplayList, RenderOptions, Rgba8, Viewport, build_display_list, write_pdf_file, write_svg_file,
+    DisplayList, OverlayData, RenderOptions, Rgba8, Viewport, build_display_list, write_pdf_file,
+    write_svg_file,
 };
 use rustschem_symbols::SymbolLibrary;
 
+use crate::cross_probe::{
+    build_spef_overlay_with, focus_for_schematic_item_with, infer_sheet_pdk, parse_spef_str,
+    run_rustlvs_and_back_annotate, spef_badge_text, write_focus_file,
+};
+use crate::plot_panel::{PlotExportFormat, PlotPanelState, draw_plot_panel, load_dataset_file};
 use crate::state::{KeymapAction, KeymapProfile, SymbolSearchHit, ToolMode, WorkbenchState};
 use crate::theme::{UiPalette, UiThemePreset, apply_theme, dock_style, rgba8_to_color32};
 use crate::tuner::TunerStatus;
@@ -113,11 +122,12 @@ pub enum DockTab {
     Erc,
     Tuner,
     Console,
+    Plot,
 }
 
 impl DockTab {
     /// Every dock tab, in default layout order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Canvas,
         Self::Symbols,
         Self::Hierarchy,
@@ -125,6 +135,7 @@ impl DockTab {
         Self::Tuner,
         Self::Erc,
         Self::Console,
+        Self::Plot,
     ];
 
     /// Tab bar title.
@@ -138,6 +149,7 @@ impl DockTab {
             Self::Erc => "ERC",
             Self::Tuner => "Tuner",
             Self::Console => "Console",
+            Self::Plot => "Plot",
         }
     }
 }
@@ -150,6 +162,14 @@ pub enum HostAction {
     SaveAsDialog,
     ExportDialog,
     Quit,
+    /// Export the Plot dock figure (`.svg` / `.pdf` / `.png`) through a native save dialog.
+    PlotExportDialog(PlotExportFormat),
+    /// Load a `.raw` / `.sNp` / `.csv` dataset into the Plot dock.
+    LoadDatasetDialog,
+    /// Pick a layout SPICE netlist, run `RustLVS`, and back-annotate mismatches.
+    LvsLayoutDialog,
+    /// Pick a `RustRCX` SPEF file and annotate per-net parasitic RC badges.
+    SpefDialog,
 }
 
 /// An in-progress rubber-band drag of one instance on the canvas.
@@ -207,6 +227,10 @@ pub struct ViewportBridge {
     pub rev_cache: Option<(u64, String)>,
     /// Background-thread wakeup installed by the window host.
     pub wakeup: Option<WakeupFn>,
+    /// Interactive scientific plotter (Plot dock) state, fed by click-to-probe.
+    pub plot_panel: PlotPanelState,
+    /// LVS / SPEF cross-probe back-annotation painted over the canvas.
+    pub cross_probe_overlay: Option<OverlayData>,
 }
 
 impl fmt::Debug for ViewportBridge {
@@ -221,6 +245,9 @@ impl fmt::Debug for ViewportBridge {
             .field("gpu_info", &self.gpu_info)
             .field("drag_move", &self.drag_move)
             .field("wakeup", &self.wakeup.is_some())
+            .field("plot_kind", &self.plot_panel.active_kind)
+            .field("plot_traces", &self.plot_panel.expressions)
+            .field("cross_probe_overlay", &self.cross_probe_overlay.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -253,15 +280,15 @@ impl ViewportBridge {
 /// Construct the default `Paper & Ink` multi-pane dock layout.
 ///
 /// Left: `Symbols | Hierarchy`; center: `Canvas`; right: `Inspector | Tuner`;
-/// bottom: `ERC | Console`.
+/// bottom: `ERC | Console | Plot`.
 #[must_use]
 pub fn default_dock_state() -> DockState<DockTab> {
     let mut dock = DockState::new(vec![DockTab::Canvas]);
     let surface = dock.main_surface_mut();
     let [main, _bottom] = surface.split_below(
         NodeIndex::root(),
-        0.76,
-        vec![DockTab::Erc, DockTab::Console],
+        0.70,
+        vec![DockTab::Erc, DockTab::Console, DockTab::Plot],
     );
     let [main, _left] = surface.split_left(main, 0.19, vec![DockTab::Symbols, DockTab::Hierarchy]);
     let [_canvas, _right] =
@@ -269,14 +296,15 @@ pub fn default_dock_state() -> DockState<DockTab> {
     dock
 }
 
-/// A layout with every [`DockTab`] in its own leaf so all seven tabs render in one frame
+/// A layout with every [`DockTab`] in its own leaf so all eight tabs render in one frame
 /// (used for headless UI verification).
 #[must_use]
 pub fn all_tabs_dock_state() -> DockState<DockTab> {
     let mut dock = DockState::new(vec![DockTab::Canvas]);
     let surface = dock.main_surface_mut();
-    let [main, bottom] = surface.split_below(NodeIndex::root(), 0.72, vec![DockTab::Erc]);
-    let [_erc, _console] = surface.split_right(bottom, 0.5, vec![DockTab::Console]);
+    let [main, bottom] = surface.split_below(NodeIndex::root(), 0.66, vec![DockTab::Erc]);
+    let [_erc, console] = surface.split_right(bottom, 0.3, vec![DockTab::Console]);
+    let [_console, _plot] = surface.split_right(console, 0.4, vec![DockTab::Plot]);
     let [main, left] = surface.split_left(main, 0.2, vec![DockTab::Symbols]);
     let [_symbols, _hier] = surface.split_below(left, 0.55, vec![DockTab::Hierarchy]);
     let [_canvas, right] = surface.split_right(main, 0.72, vec![DockTab::Inspector]);
@@ -426,9 +454,273 @@ pub fn execute_host_action(
                 export_figure(state, &path);
             }
         }
+        HostAction::PlotExportDialog(format) => {
+            let ext = format.extension();
+            let picked = titled(&format!("Export Plot ({})", ext.to_ascii_uppercase()))
+                .add_filter(format!("{} figure", ext.to_ascii_uppercase()), &[ext])
+                .set_file_name(format!(
+                    "{}_{}.{ext}",
+                    default_stem(state),
+                    bridge.plot_panel.active_kind.as_str()
+                ))
+                .save_file();
+            if let Some(path) = picked {
+                export_plot(state, bridge, &path);
+            }
+        }
+        HostAction::LoadDatasetDialog => {
+            let picked = titled("Load Simulation Dataset")
+                .add_filter(
+                    "Simulation data",
+                    &["raw", "s1p", "s2p", "s3p", "s4p", "csv"],
+                )
+                .add_filter("All files", &["*"])
+                .pick_file();
+            if let Some(path) = picked {
+                load_dataset(state, bridge, &path);
+            }
+        }
+        HostAction::LvsLayoutDialog => {
+            let picked = titled("RustLVS: Layout SPICE Netlist")
+                .add_filter("SPICE netlist", &["spice", "sp", "cir", "cdl", "net"])
+                .add_filter("All files", &["*"])
+                .pick_file();
+            if let Some(path) = picked {
+                run_lvs_overlay(state, bridge, &path);
+            }
+        }
+        HostAction::SpefDialog => {
+            let picked = titled("RustRCX: SPEF Parasitics")
+                .add_filter("IEEE 1481 SPEF", &["spef"])
+                .add_filter("All files", &["*"])
+                .pick_file();
+            if let Some(path) = picked {
+                apply_spef_overlay(state, bridge, &path);
+            }
+        }
         HostAction::Quit => return true,
     }
     false
+}
+
+/// Export the Plot dock figure to `.svg` / `.pdf` / `.png` (publication size, active theme).
+pub fn export_plot(state: &mut WorkbenchState, bridge: &ViewportBridge, path: &Path) {
+    let result = bridge.plot_panel.export_plot_file(state, path);
+    match result {
+        Ok(summary) => {
+            state.status_banner = format!("Exported plot {}", file_label(path));
+            let bode = summary
+                .bode
+                .as_ref()
+                .and_then(|b| b.bw_3db_hz)
+                .map_or_else(String::new, |bw| format!(", BW {}", fmt_eng(bw)));
+            log(
+                state,
+                format!(
+                    "[plot] exported {} ({}{bode})",
+                    path.display(),
+                    bridge.plot_panel.active_kind.as_str()
+                ),
+            );
+        }
+        Err(e) => {
+            state.status_banner = format!("Plot export failed: {e}");
+            log(
+                state,
+                format!("[plot] export {} failed: {e}", path.display()),
+            );
+        }
+    }
+}
+
+/// Load a `.raw` / `.sNp` / `.csv` dataset as the Plot dock data source.
+pub fn load_dataset(state: &mut WorkbenchState, bridge: &mut ViewportBridge, path: &Path) {
+    match load_dataset_file(path) {
+        Ok(ds) => {
+            let plots = ds
+                .plots
+                .iter()
+                .map(|p| format!("{} ({} pts)", p.plot_name, p.num_points))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let touchstone = ds.touchstone.as_ref().map_or_else(String::new, |t| {
+                format!(
+                    "{}-port Touchstone, {} pts",
+                    t.num_ports,
+                    t.frequencies_hz.len()
+                )
+            });
+            state.last_dataset = Some(ds);
+            bridge.plot_panel.last_error = None;
+            state.status_banner = format!("Loaded dataset {}", file_label(path));
+            log(
+                state,
+                format!("[plot] dataset {}: {plots}{touchstone}", path.display()),
+            );
+        }
+        Err(e) => {
+            state.status_banner = format!("Dataset load failed: {e}");
+            log(state, format!("[plot] load {} failed: {e}", path.display()));
+        }
+    }
+}
+
+/// Working directory for cross-probe artifacts: `<sheet dir>/.work/rustschem/<leaf>`.
+fn cross_probe_dir(state: &WorkbenchState, leaf: &str) -> PathBuf {
+    dialog_start_dir(state)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".work")
+        .join("rustschem")
+        .join(leaf)
+}
+
+/// Run `RustLVS` against `layout` and paint the crimson `LVS_*` back-annotation.
+pub fn run_lvs_overlay(state: &mut WorkbenchState, bridge: &mut ViewportBridge, layout: &Path) {
+    let pdk = infer_sheet_pdk(state.active_sheet());
+    let work = cross_probe_dir(state, "lvs");
+    let result = run_rustlvs_and_back_annotate(
+        state.active_sheet(),
+        &state.symbols,
+        layout,
+        pdk,
+        None,
+        &work,
+    );
+    match result {
+        Ok(report) => {
+            let verdict = if report.matched {
+                "CLEAN".to_owned()
+            } else {
+                format!("{} mismatch(es)", report.mismatches.len())
+            };
+            log(
+                state,
+                format!(
+                    "[lvs] RustLVS {} top `{}` vs {}: {verdict} (CDL {})",
+                    report.pdk,
+                    report.top,
+                    layout.display(),
+                    report.cdl_path.display()
+                ),
+            );
+            for m in &report.mismatches {
+                let at = m.location.map_or_else(String::new, |p| {
+                    format!(
+                        " @ ({:.1}G, {:.1}G)",
+                        p.x as f64 / GRID_STEP_MGU as f64,
+                        p.y as f64 / GRID_STEP_MGU as f64
+                    )
+                });
+                log(state, format!("[lvs]   {}: {}{at}", m.kind, m.message));
+            }
+            if let Some(first) = report
+                .mismatches
+                .iter()
+                .find_map(|m| m.schematic_refdes.clone())
+            {
+                state.selected_refdes = Some(first);
+            }
+            state.status_banner = format!("LVS {verdict}");
+            bridge.cross_probe_overlay = Some(report.overlay);
+            state.scene_dirty = true;
+            state.redraw_needed = true;
+        }
+        Err(e) => {
+            state.status_banner = format!("LVS failed: {e}");
+            log(state, format!("[lvs] failed: {e}"));
+        }
+    }
+}
+
+/// Parse a SPEF file and paint per-net `Cpar / Rpar` badges.
+pub fn apply_spef_overlay(state: &mut WorkbenchState, bridge: &mut ViewportBridge, spef: &Path) {
+    let parsed = std::fs::read_to_string(spef)
+        .map_err(|e| format!("{}: {e}", spef.display()))
+        .and_then(|text| parse_spef_str(&text).map_err(|e| e.to_string()));
+    match parsed {
+        Ok(ds) => {
+            let overlay = build_spef_overlay_with(state.active_sheet(), &state.symbols, &ds);
+            log(
+                state,
+                format!(
+                    "[spef] {} `{}`: {} nets, {} annotated on the sheet",
+                    spef.display(),
+                    ds.design,
+                    ds.nets.len(),
+                    overlay.node_voltages.len()
+                ),
+            );
+            for net in ds.nets.values().take(64) {
+                log(
+                    state,
+                    format!("[spef]   {}: {}", net.net_name, spef_badge_text(net)),
+                );
+            }
+            state.status_banner = format!(
+                "SPEF: {} nets annotated from {}",
+                overlay.node_voltages.len(),
+                file_label(spef)
+            );
+            bridge.cross_probe_overlay = Some(overlay);
+            state.redraw_needed = true;
+        }
+        Err(e) => {
+            state.status_banner = format!("SPEF failed: {e}");
+            log(state, format!("[spef] failed: {e}"));
+        }
+    }
+}
+
+/// Output path of the RustLayout cross-probe focus file
+/// (`$RUSTSCHEM_LAYOUT_FOCUS`, else `<sheet dir>/.work/rustschem/cross_probe/layout_focus.json`).
+#[must_use]
+pub fn layout_focus_path(state: &WorkbenchState) -> PathBuf {
+    std::env::var_os("RUSTSCHEM_LAYOUT_FOCUS")
+        .filter(|v| !v.is_empty())
+        .map_or_else(
+            || cross_probe_dir(state, "cross_probe").join("layout_focus.json"),
+            PathBuf::from,
+        )
+}
+
+/// Write a RustLayout-compatible focus payload for the selected device and/or net.
+pub fn focus_layout(state: &mut WorkbenchState) {
+    let refdes = state.selected_refdes.clone();
+    let net = state.selected_net.clone();
+    if refdes.is_none() && net.is_none() {
+        state.status_banner = "Focus Layout: select a device or a net first".to_owned();
+        return;
+    }
+    let focus = focus_for_schematic_item_with(
+        state.active_sheet(),
+        &state.symbols,
+        refdes.as_deref(),
+        net.as_deref(),
+    );
+    let path = layout_focus_path(state);
+    match write_focus_file(&path, &focus) {
+        Ok(()) => {
+            log(
+                state,
+                format!(
+                    "[xprobe] RustLayout focus -> {} ({} highlights, layers {})",
+                    path.display(),
+                    focus.highlights.len(),
+                    focus.layers.join(" ")
+                ),
+            );
+            state.status_banner = focus
+                .message
+                .clone()
+                .unwrap_or_else(|| "Layout focus written".to_owned());
+            state.focus_state = Some(focus);
+            state.redraw_needed = true;
+        }
+        Err(e) => {
+            state.status_banner = format!("Focus Layout failed: {e}");
+            log(state, format!("[xprobe] focus failed: {e}"));
+        }
+    }
 }
 
 /// Load a schematic file into the workbench (menu, drag-and-drop, or CLI).
@@ -632,10 +924,45 @@ fn draw_toolbar(
         }
         if ui
             .selectable_label(tool_kind == ToolKind::Probe, "Probe")
-            .on_hover_text("Click a device or wire to cross-probe OP results")
+            .on_hover_text(
+                "Click a wire to plot v(net), a pin to plot i(inst.pin), a device for its OP",
+            )
             .clicked()
         {
             state.tool = ToolMode::Probe;
+            state.redraw_needed = true;
+        }
+        ui.separator();
+
+        if ui
+            .button("Focus Layout")
+            .on_hover_text("Write a RustLayout cross-probe focus for the selected device / net")
+            .clicked()
+        {
+            focus_layout(state);
+        }
+        if ui
+            .button("LVS Overlay")
+            .on_hover_text("Run RustLVS against a layout netlist and mark mismatches in crimson")
+            .clicked()
+        {
+            bridge.push_action(HostAction::LvsLayoutDialog);
+        }
+        if ui
+            .button("SPEF Overlay")
+            .on_hover_text("Annotate RustRCX SPEF parasitics (Cpar / Rpar) per net")
+            .clicked()
+        {
+            bridge.push_action(HostAction::SpefDialog);
+        }
+        if (bridge.cross_probe_overlay.is_some() || state.focus_state.is_some())
+            && ui
+                .small_button("Clear Cross-probe")
+                .on_hover_text("Remove LVS / SPEF / layout-focus annotations")
+                .clicked()
+        {
+            bridge.cross_probe_overlay = None;
+            state.focus_state = None;
             state.redraw_needed = true;
         }
         ui.separator();
@@ -1248,6 +1575,16 @@ impl TabViewer for WorkbenchTabViewer<'_> {
             DockTab::Erc => draw_erc_tab(ui, self.state, self.bridge),
             DockTab::Tuner => draw_tuner_tab(ui, self.state, self.bridge),
             DockTab::Console => draw_console_tab(ui, self.state),
+            DockTab::Plot => {
+                let bridge = &mut *self.bridge;
+                draw_plot_panel(ui, &mut bridge.plot_panel, self.state);
+                if let Some(format) = bridge.plot_panel.pending_export.take() {
+                    bridge.push_action(HostAction::PlotExportDialog(format));
+                }
+                if std::mem::take(&mut bridge.plot_panel.pending_load) {
+                    bridge.push_action(HostAction::LoadDatasetDialog);
+                }
+            }
         }
     }
 }
@@ -1359,6 +1696,115 @@ fn hit_wire_net(sheet: &SchematicDb, p: PointI64, tol: f64) -> Option<String> {
             ) <= tol
         })
         .find_map(|(_, w)| w.net_hint.clone())
+}
+
+/// What a click-to-probe landed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProbeHit {
+    /// Device terminal -> current probe `i(refdes.pin)`.
+    Pin { refdes: String, pin: String },
+    /// Wire, net label, or port -> voltage probe `v(net)`.
+    Net(String),
+}
+
+/// Probe hit test with Chebyshev / segment tolerance `tol` (`mgu`): device pins first, then
+/// wires (the router's `net_hint`, else the connectivity-extracted net name), then labels and
+/// ports.
+fn probe_hit(state: &WorkbenchState, world: PointI64, tol: i64) -> Option<ProbeHit> {
+    let sheet = state.active_sheet();
+    let mut best_pin: Option<(i64, String, String)> = None;
+    for (_, inst) in sheet.instances.iter() {
+        if chebyshev(inst.origin, world) > HIT_PREFILTER_MGU.saturating_add(tol) {
+            continue;
+        }
+        let Ok(pins) = state.symbols.instance_pins_world(sheet, inst) else {
+            continue;
+        };
+        for (pin, pos, _) in pins {
+            let d = chebyshev(pos, world);
+            if d <= tol && best_pin.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
+                best_pin = Some((d, inst.refdes.clone(), pin));
+            }
+        }
+    }
+    if let Some((_, refdes, pin)) = best_pin {
+        return Some(ProbeHit::Pin { refdes, pin });
+    }
+
+    let pf = [world.x as f64, world.y as f64];
+    let wire = sheet
+        .wires
+        .iter()
+        .enumerate()
+        .map(|(idx, (_, w))| {
+            let d = segment_distance(
+                pf,
+                [w.p0.x as f64, w.p0.y as f64],
+                [w.p1.x as f64, w.p1.y as f64],
+            );
+            (idx, d, w.net_hint.clone())
+        })
+        .filter(|(_, d, _)| *d <= tol as f64)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((idx, _, hint)) = wire {
+        if let Some(net) = hint.filter(|n| !n.is_empty()) {
+            return Some(ProbeHit::Net(net));
+        }
+        if let Ok(graph) = extract_sheet_connectivity(sheet, &state.symbols) {
+            if let Some(net) = graph.nets.values().find(|n| n.wire_indices.contains(&idx)) {
+                let name = net
+                    .explicit_names
+                    .first()
+                    .or_else(|| net.port_names.first())
+                    .unwrap_or(&net.name);
+                return Some(ProbeHit::Net(name.clone()));
+            }
+        }
+    }
+
+    sheet
+        .labels
+        .iter()
+        .map(|(_, l)| (l.pos, &l.name))
+        .chain(sheet.ports.iter().map(|(_, p)| (p.pos, &p.name)))
+        .filter(|(pos, _)| chebyshev(*pos, world) <= tol)
+        .min_by_key(|(pos, _)| chebyshev(*pos, world))
+        .map(|(_, name)| ProbeHit::Net(name.clone()))
+}
+
+fn add_probe(plot: &mut PlotPanelState, hit: &ProbeHit) -> String {
+    match hit {
+        ProbeHit::Pin { refdes, pin } => {
+            plot.add_current_probe(refdes, pin);
+            format!("i({refdes}.{pin})")
+        }
+        ProbeHit::Net(net) => {
+            plot.add_voltage_probe(net);
+            format!("v({net})")
+        }
+    }
+}
+
+/// Click-to-probe at world point `world_pt` (`mgu`, half-grid tolerance): a device pin adds the
+/// current probe `i(inst.pin)`, a wire / net label / port adds the voltage probe `v(net)` to the
+/// Plot dock traces. Returns the probe expression, or `None` when nothing probeable was hit.
+pub fn probe_canvas_point(
+    state: &WorkbenchState,
+    plot: &mut PlotPanelState,
+    world_pt: PointI64,
+) -> Option<String> {
+    probe_canvas_point_with_tol(state, plot, world_pt, GRID_STEP_MGU / 2)
+}
+
+/// [`probe_canvas_point`] with an explicit hit tolerance (`mgu`).
+pub fn probe_canvas_point_with_tol(
+    state: &WorkbenchState,
+    plot: &mut PlotPanelState,
+    world_pt: PointI64,
+    tol_mgu: i64,
+) -> Option<String> {
+    let hit = probe_hit(state, world_pt, tol_mgu.max(1))?;
+    Some(add_probe(plot, &hit))
 }
 
 #[derive(Clone, Copy)]
@@ -1726,7 +2172,23 @@ fn handle_canvas_click(
             state.tool = ToolMode::Select;
         }
         ToolMode::Probe => {
-            if let Some(refdes) = hit_instance(state, world, tol) {
+            let hit = probe_hit(state, world, tol);
+            if let Some(h) = &hit {
+                let expr = add_probe(&mut bridge.plot_panel, h);
+                state.status_banner = format!("Probe {expr} added to the Plot dock");
+                log(state, format!("[probe] + {expr} -> Plot"));
+            }
+            let device = match &hit {
+                Some(ProbeHit::Net(net)) => {
+                    let v = state.op_nodes.get(net).copied();
+                    log(state, format!("[probe] net {net}: {}", opt_eng(v, "V")));
+                    state.selected_net = Some(net.clone());
+                    return;
+                }
+                Some(ProbeHit::Pin { refdes, .. }) => Some(refdes.clone()),
+                None => hit_instance(state, world, tol),
+            };
+            if let Some(refdes) = device {
                 let msg = state.op_devices.get(&refdes).map_or_else(
                     || format!("[probe] {refdes}: no operating point yet (Run Sim)"),
                     |m| {
@@ -1743,10 +2205,6 @@ fn handle_canvas_click(
                 state.selected_refdes = Some(refdes);
                 state.scene_dirty = true;
                 log(state, msg);
-            } else if let Some(net) = hit_wire_net(state.active_sheet(), world, tol as f64) {
-                let v = state.op_nodes.get(&net).copied();
-                log(state, format!("[probe] net {net}: {}", opt_eng(v, "V")));
-                state.selected_net = Some(net);
             }
         }
     }
@@ -1876,6 +2334,11 @@ fn paint_canvas_overlays(
                 accent,
             );
         }
+    }
+
+    // LVS / SPEF cross-probe back-annotation.
+    if let Some(overlay) = &bridge.cross_probe_overlay {
+        paint_cross_probe_overlay(painter, state, overlay, map, pal);
     }
 
     // Selected net wires.
@@ -2041,6 +2504,99 @@ fn paint_canvas_overlays(
         painter.line_segment(
             [c - Vec2::Y * 6.0, c + Vec2::Y * 6.0],
             Stroke::new(1.0, accent),
+        );
+    }
+}
+
+fn overlay_pill(painter: &egui::Painter, anchor: Pos2, text: &str, fg: Color32, pal: &UiPalette) {
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(10.5), fg);
+    let r = Rect::from_min_size(
+        anchor + Vec2::new(8.0, -galley.size().y - 10.0),
+        galley.size() + Vec2::new(8.0, 4.0),
+    );
+    painter.rect(
+        r,
+        CornerRadius::same(3),
+        pal.surface.gamma_multiply(0.94),
+        Stroke::new(1.0, fg),
+        StrokeKind::Inside,
+    );
+    painter.galley(r.min + Vec2::new(4.0, 2.0), galley, fg);
+}
+
+/// Paint crimson LVS markers / SPEF info markers, net badges at their labels and ports, and
+/// device badges at instance origins.
+fn paint_cross_probe_overlay(
+    painter: &egui::Painter,
+    state: &WorkbenchState,
+    overlay: &OverlayData,
+    map: &CanvasMap,
+    pal: &UiPalette,
+) {
+    let sheet = state.active_sheet();
+    let crimson = Color32::from_rgb(0xC6, 0x28, 0x28);
+    for (net, text) in &overlay.node_voltages {
+        let anchors = sheet
+            .labels
+            .iter()
+            .filter(|(_, l)| l.name.eq_ignore_ascii_case(net))
+            .map(|(_, l)| l.pos)
+            .chain(
+                sheet
+                    .ports
+                    .iter()
+                    .filter(|(_, p)| p.name.eq_ignore_ascii_case(net))
+                    .map(|(_, p)| p.pos),
+            )
+            .take(4);
+        let fg = if text.starts_with("LVS") {
+            crimson
+        } else {
+            pal.info
+        };
+        for pos in anchors {
+            overlay_pill(painter, map.pt(pos), &format!("{net}: {text}"), fg, pal);
+        }
+    }
+    for (refdes, badge) in &overlay.device_ops {
+        let inst = sheet
+            .find_instance(refdes)
+            .and_then(|id| sheet.instances.get(id));
+        if let Some(inst) = inst {
+            let fg = if badge.warning { crimson } else { pal.ink };
+            overlay_pill(painter, map.pt(inst.origin), &badge.summary, fg, pal);
+        }
+    }
+    for m in &overlay.erc_markers {
+        let c = map.pt(m.pos);
+        if m.is_error {
+            painter.circle_stroke(c, 10.0, Stroke::new(2.5, crimson));
+            painter.line_segment(
+                [c + Vec2::new(-6.0, -6.0), c + Vec2::new(6.0, 6.0)],
+                Stroke::new(2.0, crimson),
+            );
+            painter.line_segment(
+                [c + Vec2::new(-6.0, 6.0), c + Vec2::new(6.0, -6.0)],
+                Stroke::new(2.0, crimson),
+            );
+        } else {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(0.0, -7.0),
+                    c + Vec2::new(7.0, 0.0),
+                    c + Vec2::new(0.0, 7.0),
+                    c + Vec2::new(-7.0, 0.0),
+                ],
+                pal.info.gamma_multiply(0.35),
+                Stroke::new(1.5, pal.info),
+            ));
+        }
+        painter.text(
+            c + Vec2::new(12.0, 4.0),
+            Align2::LEFT_TOP,
+            &m.code,
+            FontId::proportional(10.5),
+            if m.is_error { crimson } else { pal.info },
         );
     }
 }
