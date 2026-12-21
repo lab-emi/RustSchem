@@ -618,6 +618,11 @@ fn all_seven_plot_modes_export_svg_pdf_and_png_across_themes() {
                         );
                     }
                 }
+                PlotKind::LoadPullSmith
+                | PlotKind::StabilityCircles
+                | PlotKind::DynamicLoadLine
+                | PlotKind::PaPowerSweep
+                | PlotKind::Polar => {}
             }
         }
     }

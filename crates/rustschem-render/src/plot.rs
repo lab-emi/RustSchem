@@ -29,8 +29,13 @@ use crate::{
 };
 
 mod mixed;
+mod rf;
 pub use mixed::{
     BridgePlotMarker, BusFormat, DigitalPlotSeries, MixedPrimitive, paint_mixed_scene,
+};
+pub use rf::{
+    ContourSet, PaSweepMarkers, RfPlotData, RfPlotSummary, SoaBox, StabilityCircle,
+    StabilityResult, compute_stability_circles, paint_rf_scene,
 };
 
 /// Supported scientific plot modes.
@@ -45,6 +50,11 @@ pub enum PlotKind {
     Eye,
     Sweep,
     Histogram,
+    LoadPullSmith,
+    StabilityCircles,
+    DynamicLoadLine,
+    PaPowerSweep,
+    Polar,
 }
 
 impl PlotKind {
@@ -58,6 +68,11 @@ impl PlotKind {
             "eye" => Ok(Self::Eye),
             "sweep" | "family" => Ok(Self::Sweep),
             "histogram" | "hist" | "mc" | "monte_carlo" => Ok(Self::Histogram),
+            "load_pull_smith" | "loadpull" | "load_pull" | "source_pull" => Ok(Self::LoadPullSmith),
+            "stability_circles" | "stability" => Ok(Self::StabilityCircles),
+            "dynamic_load_line" | "load_line" | "loadline" | "iv_loop" => Ok(Self::DynamicLoadLine),
+            "pa_power_sweep" | "pa_sweep" | "power_sweep" | "pin_sweep" => Ok(Self::PaPowerSweep),
+            "polar" => Ok(Self::Polar),
             other => Err(SchemError::NotFound {
                 kind: "plot_kind",
                 name: other.to_owned(),
@@ -76,7 +91,25 @@ impl PlotKind {
             Self::Eye => "eye",
             Self::Sweep => "sweep",
             Self::Histogram => "histogram",
+            Self::LoadPullSmith => "load_pull_smith",
+            Self::StabilityCircles => "stability_circles",
+            Self::DynamicLoadLine => "dynamic_load_line",
+            Self::PaPowerSweep => "pa_power_sweep",
+            Self::Polar => "polar",
         }
+    }
+
+    /// `true` for the five RF/PA specialized scene-replayed plot modes.
+    #[must_use]
+    pub const fn is_rf_special(self) -> bool {
+        matches!(
+            self,
+            Self::LoadPullSmith
+                | Self::StabilityCircles
+                | Self::DynamicLoadLine
+                | Self::PaPowerSweep
+                | Self::Polar
+        )
     }
 }
 
@@ -245,6 +278,8 @@ pub struct PlotSpec {
     pub hist_spec_low: Option<f64>,
     #[serde(default)]
     pub hist_spec_high: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rf: Option<RfPlotData>,
 }
 
 impl Default for PlotSpec {
@@ -272,6 +307,7 @@ impl Default for PlotSpec {
             hist_bins: 24,
             hist_spec_low: None,
             hist_spec_high: None,
+            rf: None,
         }
     }
 }
@@ -292,6 +328,8 @@ pub struct PlotSummary {
     pub eye: Option<EyeMetrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub histogram: Option<HistogramMetrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rf: Option<RfPlotSummary>,
 }
 
 /// Fast min-max envelope mipmap for 10M+ point plots (self-contained inside `rustschem-render`).
@@ -1339,6 +1377,14 @@ impl PlotCanvas {
             PlotKind::Fft => (2, spec.real_series.len() + 6),
             PlotKind::Eye => (1, 4),
             PlotKind::Histogram => (1, 7),
+            PlotKind::LoadPullSmith => (
+                2,
+                spec.rf.as_ref().map_or(0, |r| r.contours.len()) + spec.complex_series.len() + 7,
+            ),
+            PlotKind::StabilityCircles => (2, 8),
+            PlotKind::DynamicLoadLine => (2, spec.real_series.len() + 7),
+            PlotKind::PaPowerSweep => (2, spec.real_series.len() + 8),
+            PlotKind::Polar => (2, spec.complex_series.len() + spec.real_series.len() + 3),
         };
         let row_height = if h < 500. { 17. } else { 21. };
         let needed = (62. + 48. * cards as f64 + row_height * rows as f64).max(380.);
@@ -1487,7 +1533,7 @@ fn decimal(value: f64, digits: usize) -> String {
 fn si(v: f64, unit: &str) -> String {
     let exp = if v == 0.0
         || !v.is_finite()
-        || matches!(unit, "dB" | "dBc" | "°" | "°C" | "UI" | "%" | "deg")
+        || matches!(unit, "dB" | "dBm" | "dBc" | "°" | "°C" | "UI" | "%" | "deg")
     {
         0
     } else {
@@ -2358,7 +2404,16 @@ fn compose(spec: &PlotSpec, theme: &ThemePalette) -> SchemResult<(PlotCanvas, Pl
         kind: Some(spec.kind),
         ..PlotSummary::default()
     };
-    if spec.real_series.is_empty() && !matches!(spec.kind, PlotKind::Smith | PlotKind::Bode) {
+    if spec.real_series.is_empty()
+        && !matches!(
+            spec.kind,
+            PlotKind::Smith
+                | PlotKind::Bode
+                | PlotKind::LoadPullSmith
+                | PlotKind::StabilityCircles
+                | PlotKind::Polar
+        )
+    {
         return Err(invalid("plot requires at least one real series"));
     }
     match spec.kind {
@@ -2369,6 +2424,11 @@ fn compose(spec: &PlotSpec, theme: &ThemePalette) -> SchemResult<(PlotCanvas, Pl
         PlotKind::Fft => draw_fft(&mut c, spec, &mut summary)?,
         PlotKind::Eye => draw_eye(&mut c, spec, &mut summary)?,
         PlotKind::Histogram => draw_histogram(&mut c, spec, &mut summary)?,
+        PlotKind::LoadPullSmith => rf::draw_load_pull_smith(&mut c, spec, &mut summary)?,
+        PlotKind::StabilityCircles => rf::draw_stability_circles(&mut c, spec, &mut summary)?,
+        PlotKind::DynamicLoadLine => rf::draw_dynamic_load_line(&mut c, spec, &mut summary)?,
+        PlotKind::PaPowerSweep => rf::draw_pa_power_sweep(&mut c, spec, &mut summary)?,
+        PlotKind::Polar => rf::draw_polar(&mut c, spec, &mut summary)?,
     }
     Ok((c, summary))
 }

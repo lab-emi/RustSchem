@@ -35,19 +35,23 @@ use rustschem_layout::{
     run_sheet_erc,
 };
 use rustschem_render::{
-    CrossingStyle, DeviceOpBadge, DisplayList, ErcOverlayMarker, GpuContext, GpuRenderer,
-    OverlayData, PlotKind, PlotSummary as FigureSummary, RenderOptions, ThemePalette, Viewport,
-    build_display_list, render_cpu_rgba, write_pdf_file, write_plot_file, write_svg_file,
+    ContourSet, CrossingStyle, DeviceOpBadge, DisplayList, ErcOverlayMarker, GpuContext,
+    GpuRenderer, OverlayData, PlotKind, PlotSpec, PlotSummary as FigureSummary, RealSeries,
+    RenderOptions, RfPlotData, ThemePalette, Viewport, build_display_list, render_cpu_rgba,
+    write_pdf_file, write_plot_file, write_svg_file,
 };
 use rustschem_sim::bus::ChainedEmGradient;
 use rustschem_sim::plugin::{
     ManifestSource, load_all_simulator_manifests_with_source, validate_plugin_manifest,
 };
 use rustschem_sim::rustems::EmCacheConfig;
-use rustschem_sim::rustspice::{DcAdjointEntry, OpDeviceMetrics};
+use rustschem_sim::rustspice::{
+    DcAdjointEntry, OpDeviceMetrics, RustSpiceAdapter, RustSpiceRunOptions,
+};
 use rustschem_sim::{
     AdjointRequest, EmBlockArtifact, EmExtractOptions, ExprContext, ExprEvalLimits, ExprValue,
-    SimDataset, SimRequest, SimulationBus, SimulatorProbeReport, evaluate_expr, probe_simulator,
+    RF_SWEEP_SCHEMA_V1, RfSweepJson, SimDataset, SimRequest, SimulationBus, SimulatorProbeReport,
+    apply_analysis_filter, evaluate_expr, peek_json_schema, probe_simulator,
 };
 use rustschem_symbols::SymbolLibrary;
 use serde::Serialize;
@@ -476,6 +480,10 @@ enum Commands {
         /// Omit analysis cards (`.op`, `.ac`, `.tran`, ...).
         #[arg(long, default_value_t = false)]
         no_analyses: bool,
+        /// Restrict analyses (`op,dc,ac,tran,noise,sp` or analysis ids). RF ports follow the
+        /// deck: `.sp` emits S-parameter port cards, any other deck exact Thevenin z0 ports.
+        #[arg(long, value_delimiter = ',')]
+        analysis: Vec<String>,
         /// Write the netlist to this file (atomically) instead of inlining it in the envelope.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -610,6 +618,90 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Synthesize and rank RF/mmWave impedance matching networks (`L`/`Pi`/`T`/stub/transformer/trap).
+    Match(Box<MatchArgs>),
+}
+
+#[derive(clap::Args, Debug)]
+struct MatchArgs {
+    /// Source impedance (e.g. `18+12j`, `50`, `(20,-10)`).
+    #[arg(long)]
+    z_src: Option<String>,
+    /// Load impedance (e.g. `50`, `25-15j`).
+    #[arg(long)]
+    z_load: Option<String>,
+    /// Design center frequency with optional SI suffix (e.g. `28G`, `5.8G`, `28e9`).
+    #[arg(long)]
+    f0: Option<String>,
+    /// Read optimum load impedance `Z_opt` from a `rusteda.rf-sweep.v1` load-pull JSON file.
+    #[arg(long)]
+    from_loadpull: Option<PathBuf>,
+    /// Metric selected from `--from-loadpull` (`pae`, `pout`, or `gain`).
+    #[arg(long, default_value = "pae")]
+    lp_metric: String,
+    /// Read port impedance from a `RustSpice` `--sp-json` file at `--f0`.
+    #[arg(long)]
+    from_sp: Option<PathBuf>,
+    /// 1-based port index inside `--from-sp`.
+    #[arg(long, default_value_t = 1)]
+    sp_port: usize,
+    /// Take the complex conjugate `Z_port*` when reading `--from-sp` (default `true`).
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    conjugate_sp: bool,
+    /// Reference impedance (ohm) used when converting `Gamma` / `S_ii` to `Z`.
+    #[arg(long, default_value_t = 50.0)]
+    z0: f64,
+    /// Topology family (`auto`, `l_section`, `pi`, `tee`, `tline_single_stub`, `tline_double_stub`, `quarter_wave`, `transformer_l_cap`, `transformer_balun`, `harmonic_trap_2f0_3f0`).
+    #[arg(long, default_value = "auto")]
+    topology: String,
+    /// Optional target loaded `Q` for `pi` / `tee` networks.
+    #[arg(long)]
+    q_target: Option<f64>,
+    /// Target PDK for physical PCell sizing estimates (`ihp-sg13g2`, `sky130A`, `gf180mcuD`).
+    #[arg(long, default_value = "ihp-sg13g2")]
+    pdk: String,
+    /// Inductor quality factor at `f0` (`0` = lossless).
+    #[arg(long, default_value_t = 20.0)]
+    ql: f64,
+    /// Capacitor quality factor at `f0` (`0` = lossless).
+    #[arg(long, default_value_t = 80.0)]
+    qc: f64,
+    /// Transmission-line attenuation `alpha` at `f0` in Np/m (`0` = lossless).
+    #[arg(long, default_value_t = 12.0)]
+    alpha: f64,
+    /// Default transmission-line `Z0` (ohm).
+    #[arg(long, default_value_t = 50.0)]
+    tl_z0: f64,
+    /// Transmission-line effective permittivity `eps_eff`.
+    #[arg(long, default_value_t = 3.9)]
+    eps_eff: f64,
+    /// Coupled-transformer coupling factor `k` (`1.0` = ideal).
+    #[arg(long, default_value_t = 0.95)]
+    xfmr_k: f64,
+    /// 0-based ranked candidate index used when exporting edit batches.
+    #[arg(long, default_value_t = 0)]
+    index: usize,
+    /// Optional output path for the ranked `rustschem.match.v1` JSON report.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Optional output path for a ready-to-apply `rustschem.edit.v1` batch.
+    #[arg(long)]
+    out_schem_edit: Option<PathBuf>,
+    /// Optional output path for a ready-to-apply `rustlayout.edit.v1` PCell batch.
+    #[arg(long)]
+    out_layout_edit: Option<PathBuf>,
+    #[arg(long)]
+    schem_base_rev: Option<String>,
+    #[arg(long)]
+    layout_base_rev: Option<String>,
+    #[arg(long, default_value = "IN")]
+    in_net: String,
+    #[arg(long, default_value = "OUT")]
+    out_net: String,
+    #[arg(long, default_value = "0")]
+    gnd_net: String,
+    #[arg(long, default_value = "MATCH_NET")]
+    cell: String,
 }
 
 #[derive(clap::Args, Debug)]
@@ -619,9 +711,12 @@ struct SimArgs {
     /// Auto-select RustSpice or rusteda-ams, or request a named backend.
     #[arg(long, default_value = "auto")]
     backend: String,
-    /// Mixed-signal view selection.
-    #[arg(long,default_value="functional",value_parser=["functional","transistor","timed","extracted"])]
+    /// Mixed-signal or RF extracted view selection.
+    #[arg(long,default_value="functional",value_parser=["functional","transistor","timed","extracted","rf_extracted"])]
     config: String,
+    /// Directory containing `rf_extracted_freq.sp` / `rf_extracted_tran.sp` (for `--config rf_extracted`).
+    #[arg(long)]
+    rf_extract_dir: Option<PathBuf>,
     /// Extract EM-backed instances with RustEMS (cached) and co-simulate them.
     #[arg(long, default_value_t = false)]
     with_em: bool,
@@ -671,17 +766,24 @@ struct SimArgs {
     /// Include exact `.sp` circuit adjoints `dS/dY_EM` in the RustSpice `--sp-json` output.
     #[arg(long, default_value_t = false)]
     sp_adjoint: bool,
+    /// `RustSpice` SOA PDK preset (e.g. `ihp-sg13g2`).
+    #[arg(long)]
+    soa_pdk: Option<String>,
+    /// Exit unsuccessfully when `RustSpice` reports error-level SOA violations.
+    #[arg(long, default_value_t = false)]
+    strict_soa: bool,
 }
 
 #[derive(clap::Args, Debug)]
 struct PlotArgs {
     /// Dataset file (`mixed_dataset.json`, `run.json`, `.raw`, `.sp.json`, `.sNp`, `.csv`).
     dataset: PathBuf,
-    /// Plot mode (`mixed`, `waveform`, `bode`, `smith`, `fft`, `eye`, `sweep`, `histogram`).
+    /// Plot mode (`mixed`, `waveform`, `bode`, `smith`, `fft`, `eye`, `sweep`, `histogram`,
+    /// `load_pull_smith`, `stability_circles`, `dynamic_load_line`, `pa_power_sweep`, `polar`).
     #[arg(long, default_value = "waveform")]
     kind: String,
     /// `rustschem-expr` trace formula (repeatable; default: node voltages, or S11 / S22).
-    #[arg(long = "expr", visible_alias = "trace")]
+    #[arg(long = "expr", visible_alias = "trace", allow_hyphen_values = true)]
     exprs: Vec<String>,
     /// Single-bit logic signal (repeatable).
     #[arg(long)]
@@ -730,6 +832,18 @@ struct PlotArgs {
     /// Hide the Smith-chart admittance (Y) grid.
     #[arg(long, default_value_t = false)]
     no_admittance: bool,
+    /// Input power slice (dBm) for `load_pull_smith` on a `rusteda.rf-sweep.v1` JSON (default: peak-metric slice).
+    #[arg(long, allow_hyphen_values = true)]
+    pin: Option<f64>,
+    /// Load/source reflection coefficient slice `re,im` for `pa_power_sweep` on a `rusteda.rf-sweep.v1` JSON.
+    #[arg(long, allow_hyphen_values = true)]
+    gamma: Option<String>,
+    /// Contour metrics for `load_pull_smith` (repeatable, default: `pae_pct`, `pout_dbm`).
+    #[arg(long = "metric")]
+    metrics: Vec<String>,
+    /// Interpret `dataset` directly as a serialized `PlotSpec` JSON document.
+    #[arg(long, default_value_t = false)]
+    spec_json: bool,
     /// Output figure (`.svg`, `.pdf`, or `.png`).
     #[arg(long)]
     out: PathBuf,
@@ -790,7 +904,10 @@ struct SpefAnnotateArgs {
 struct AdjointArgs {
     /// Path to the `.rschem` sheet.
     sheet: PathBuf,
-    /// Node voltage (`v(out)` / `out`) or RF figure of merit (`s21`, `db(s21)`, `s(1,1)`).
+    /// Node voltage (`v(out)` / `out`), `.sp` RF figure of merit (`s21`, `db(s21)`, `s(1,1)`,
+    /// `s11_db`, `rollett_k`, `mu_1`, `mu_2`, `msg_db`, `mag_msg_db`, `nf_db`, `sdd21`, `cmrr_db`,
+    /// `imb_amp_db`, `imb_phase_deg`), or `.hb` PA metric (`pae_pct`, `pout_dbm`, `gain_db`,
+    /// `de_pct`, `am_pm_deg`, `imd3_dbc`, `oip3_dbm`, `max_dt_k`, `vce_pk`, `vce_pk:<dev>`).
     #[arg(long)]
     target: String,
     /// Chain RustEMS geometry/material adjoints through the RustSpice `.sp` circuit adjoint.
@@ -799,6 +916,13 @@ struct AdjointArgs {
     /// `REFDES=params.json` (`rustems.params.v1`) for an EM block to differentiate (repeatable).
     #[arg(long = "em-params", value_name = "REFDES=PARAMS.json")]
     em_params: Vec<String>,
+    /// Circuit parameter `DEV.PARAM` to differentiate in `.sp`/`.hb` adjoints (repeatable or
+    /// comma-separated, e.g. `Vb1.dc,Lc.l,Xq1.Nx`).
+    #[arg(long = "adjoint-params", value_delimiter = ',')]
+    adjoint_params: Vec<String>,
+    /// Optional real HB dimension above which `RustSpice` switches from direct LU to GMRES.
+    #[arg(long)]
+    hb_gmres_threshold: Option<usize>,
     /// Process corner.
     #[arg(long, default_value = "tt")]
     corner: String,
@@ -872,6 +996,7 @@ impl Commands {
             Self::SpefAnnotate(_) => ("spef-annotate", "SPEF annotation runs on CPU"),
             Self::View { .. } => ("view", "interactive workbench renders through wgpu"),
             Self::Bench { .. } => ("bench", "GPU benchmark requires a wgpu adapter"),
+            Self::Match(_) => ("match", "matching synthesis runs on CPU"),
         }
     }
 }
@@ -1420,6 +1545,7 @@ fn main() -> ExitCode {
             pdk,
             include_pdk_libs,
             no_analyses,
+            analysis,
             out,
         } => run_netlist(
             &ctx,
@@ -1430,6 +1556,7 @@ fn main() -> ExitCode {
                 pdk,
                 include_pdk_libs,
                 no_analyses,
+                analysis,
                 out,
             },
         ),
@@ -1514,6 +1641,7 @@ fn main() -> ExitCode {
                 out,
             },
         ),
+        Commands::Match(args) => run_match(&ctx, &args),
     };
     result.unwrap_or_else(|e| {
         let device = e.device.unwrap_or_else(|| ctx.cpu(cpu_reason));
@@ -2112,6 +2240,7 @@ struct NetlistArgs {
     pdk: Option<String>,
     include_pdk_libs: bool,
     no_analyses: bool,
+    analysis: Vec<String>,
     out: Option<PathBuf>,
 }
 
@@ -2220,14 +2349,23 @@ fn netlist_options(
 }
 
 fn run_netlist(ctx: &Ctx, args: &NetlistArgs) -> CmdResult {
-    let db = read_rschem_file(&args.sheet, &ctx.limits)?;
-    let opts = netlist_options(
+    let mut db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    apply_analysis_filter(&mut db, &args.analysis)?;
+    let mut opts = netlist_options(
         args.dialect.dialect(),
         &args.corner,
         args.pdk.as_deref(),
         args.include_pdk_libs,
         !args.no_analyses,
     )?;
+    if args.analysis.iter().flat_map(|s| s.split(',')).any(|tok| {
+        let t = tok.trim();
+        t.eq_ignore_ascii_case("sp")
+            || t.eq_ignore_ascii_case("hb")
+            || t.eq_ignore_ascii_case("pss")
+    }) {
+        opts.force_rf_ports = true;
+    }
     let out = generate_netlist(&db, &SymbolLibrary::builtin(), &opts)?;
     if let Some(path) = &args.out {
         write_text_atomic(path, &out.text)?;
@@ -2854,6 +2992,12 @@ struct SimPayload {
     raw_paths: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sp_json_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hb_json_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pss_json_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sweep_json_path: Option<String>,
     osdi: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     em: Option<EmSummary>,
@@ -2874,6 +3018,190 @@ fn write_payload_json<T: Serialize>(path: &Path, payload: &T) -> SchemResult<()>
         .map_err(|e| SchemError::InvalidJson(e.to_string()))?;
     text.push('\n');
     write_text_atomic(path, &text)
+}
+
+fn run_sim_rf_extracted(ctx: &Ctx, args: &SimArgs) -> CmdResult {
+    let dir = args.rf_extract_dir.as_deref().ok_or_else(|| {
+        SchemError::InvalidOp("--config rf_extracted requires --rf-extract-dir <DIR>".into())
+    })?;
+    let mut db = read_rschem_file(&args.sheet, &ctx.limits)?;
+    apply_analysis_filter(&mut db, &args.analysis)?;
+    let symbols = SymbolLibrary::builtin();
+    let corner = ProcessCorner::parse(&args.corner)?;
+    let pdk_override = args.pdk.as_deref().map(PdkKind::parse).transpose()?;
+    let pdk = pdk_override.or_else(|| db.pdk.as_deref().and_then(|s| PdkKind::parse(s).ok()));
+    let mut osdi_paths = args.osdi.clone();
+    if osdi_paths.is_empty()
+        && wants_pdk_libs(
+            &db,
+            args.pdk.as_deref(),
+            args.include_pdk_libs,
+            args.no_pdk_libs,
+        )
+    {
+        let pdk_ctx = rustschem_formats::resolve_pdk_context(pdk, corner);
+        for p in pdk_ctx.osdi_paths {
+            if !osdi_paths.contains(&p) {
+                osdi_paths.push(p);
+            }
+        }
+    }
+    let work_dir = args
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| default_run_dir("sim-rf-extracted", &db.name));
+    fs::create_dir_all(&work_dir).map_err(|e| io_err(&work_dir, &e))?;
+    // Extract enabled analysis cards from the schematic netlist to append to the stitched RF deck.
+    let net_opts = NetlistOptions {
+        dialect: NetlistDialect::RustSpice,
+        corner,
+        pdk_override,
+        include_analyses: true,
+        include_pdk_libs: false,
+        ..NetlistOptions::default()
+    };
+    let sch_net = generate_netlist(&db, &symbols, &net_opts)?;
+    let mut freq_cards = Vec::new();
+    let mut tran_cards = Vec::new();
+    for line in sch_net.text.lines() {
+        let t = line.trim();
+        let low = t.to_ascii_lowercase();
+        if low.starts_with(".sp ")
+            || low.starts_with(".ac ")
+            || low.starts_with(".noise ")
+            || low.starts_with(".hb ")
+            || low.starts_with(".op")
+            || low.starts_with(".dc ")
+            || low.starts_with(".loadpull ")
+            || low.starts_with(".sourcepull ")
+            || low.starts_with(".step ")
+        {
+            freq_cards.push(t.to_owned());
+        } else if low.starts_with(".tran ") || low.starts_with(".pss ") {
+            tran_cards.push(t.to_owned());
+        }
+    }
+    let mut decks = Vec::new();
+    let freq_src = dir.join("rf_extracted_freq.sp");
+    let tran_src = dir.join("rf_extracted_tran.sp");
+    let stage = |src: &Path, suffix: &str, cards: &[String]| -> SchemResult<PathBuf> {
+        let mut body = fs::read_to_string(src).map_err(|e| io_err(src, &e))?;
+        let trimmed = body.trim_end();
+        if let Some(stripped) = trimmed
+            .strip_suffix(".end")
+            .or_else(|| trimmed.strip_suffix(".END"))
+        {
+            body = stripped.to_owned();
+        }
+        body.push('\n');
+        for inc in &args.include {
+            body.push_str(&format!(".include \"{}\"\n", inc.display()));
+        }
+        for c in cards {
+            body.push_str(c);
+            body.push('\n');
+        }
+        body.push_str(".end\n");
+        let dst = work_dir.join(format!("{}_{suffix}.sp", db.name));
+        write_text_atomic(&dst, &body)?;
+        Ok(dst)
+    };
+    if freq_src.is_file() && (!freq_cards.is_empty() || !tran_src.is_file()) {
+        decks.push(stage(&freq_src, "rf_freq", &freq_cards)?);
+    }
+    if tran_src.is_file() && !tran_cards.is_empty() {
+        decks.push(stage(&tran_src, "rf_tran", &tran_cards)?);
+    }
+    if decks.is_empty() {
+        return Err(SchemError::NotFound {
+            kind: "rf_extracted deck",
+            name: path_str(dir),
+        }
+        .into());
+    }
+    let adapter = RustSpiceAdapter::discover()?;
+    let ropts = RustSpiceRunOptions {
+        device: device_str(ctx).to_owned(),
+        threads: ctx.threads,
+        osdi_paths: osdi_paths.clone(),
+        sp_adjoint: args.sp_adjoint,
+        corner,
+        pdk_override,
+        include_pdk_libs: false,
+        timeout_secs: args.timeout_secs,
+        soa_pdk: args.soa_pdk.clone(),
+        strict_soa: args.strict_soa,
+        ..RustSpiceRunOptions::default()
+    };
+    let mut dataset = SimDataset::default();
+    let mut raw_paths = Vec::new();
+    let mut sp = None;
+    let mut sp_json_path = None;
+    let mut hb_json_path = None;
+    let mut pss_json_path = None;
+    let mut sweep_json_path = None;
+    let mut op_nodes = BTreeMap::new();
+    let mut elapsed_ms = 0u64;
+    for deck in &decks {
+        let res = adapter.run_deck(deck, &work_dir, &ropts, None)?;
+        elapsed_ms = elapsed_ms.saturating_add(res.elapsed_ms);
+        if op_nodes.is_empty() {
+            op_nodes = res.op_nodes;
+        }
+        if sp.is_none() && res.sp.is_some() {
+            sp = res.sp;
+            sp_json_path = res.sp_json_path;
+        }
+        if hb_json_path.is_none() && res.hb_json_path.is_some() {
+            hb_json_path = res.hb_json_path;
+        }
+        if pss_json_path.is_none() && res.pss_json_path.is_some() {
+            pss_json_path = res.pss_json_path;
+        }
+        if sweep_json_path.is_none() && res.sweep_json_path.is_some() {
+            sweep_json_path = res.sweep_json_path;
+        }
+        if let Some(p) = res.raw_path {
+            raw_paths.push(p);
+        }
+        dataset.plots.extend(res.dataset.plots);
+    }
+    let payload = SimPayload {
+        sheet: db.name.clone(),
+        backend: "rustspice".into(),
+        corner: corner.as_str().to_owned(),
+        netlist_path: path_str(&decks[0]),
+        netlist_paths: decks.iter().map(|p| path_str(p)).collect(),
+        netlist_sha256: db.electrical_revision_sha256(),
+        raw_path: raw_paths.first().map(|p| path_str(p)),
+        raw_paths: raw_paths.iter().map(|p| path_str(p)).collect(),
+        sp_json_path: sp_json_path.as_deref().map(path_str),
+        hb_json_path: hb_json_path.as_deref().map(path_str),
+        pss_json_path: pss_json_path.as_deref().map(path_str),
+        sweep_json_path: sweep_json_path.as_deref().map(path_str),
+        osdi: osdi_paths.iter().map(|p| path_str(p)).collect(),
+        em: None,
+        plots: plot_summaries(&dataset),
+        op_nodes,
+        op_devices: BTreeMap::new(),
+        sp: sp.as_ref().map(sp_summary),
+        plugin: None,
+        elapsed_ms: ctx.timing.then_some(elapsed_ms),
+        diagnostics: vec![],
+    };
+    if let Some(out) = &args.out {
+        write_payload_json(out, &payload)?;
+    }
+    if ctx.text() {
+        println!(
+            "simulated {} (rf_extracted) on rustspice ({} deck(s), {} plot(s))",
+            payload.sheet,
+            payload.netlist_paths.len(),
+            payload.plots.len()
+        );
+    }
+    ctx.emit("sim", true, "ok", ctx.cpu(SIM_DELEGATED), payload);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
@@ -2919,6 +3247,9 @@ fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
         ctx.emit("sim", true, "ok", ctx.cpu(SIM_DELEGATED), payload);
         return Ok(ExitCode::SUCCESS);
     }
+    if args.config == "rf_extracted" {
+        return run_sim_rf_extracted(ctx, args);
+    }
     if args.config != "functional" {
         return Err(SchemError::InvalidOp("--config requires a mixed v2 sheet".into()).into());
     }
@@ -2959,6 +3290,8 @@ fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
         extra_includes: args.include.clone(),
         timeout_secs: args.timeout_secs,
         cancel: None,
+        soa_pdk: args.soa_pdk.clone(),
+        strict_soa: args.strict_soa,
     };
     let resp = SimulationBus::new().run_sim(&db, &symbols, &req)?;
     // Keep the existing rusteda.v1 JSON spelling for the SAT badge.
@@ -2978,6 +3311,9 @@ fn run_sim(ctx: &Ctx, args: &SimArgs) -> CmdResult {
         raw_path: resp.raw_path.as_deref().map(path_str),
         raw_paths: resp.raw_paths.iter().map(|p| path_str(p)).collect(),
         sp_json_path: resp.sp_json_path.as_deref().map(path_str),
+        hb_json_path: resp.hb_json_path.as_deref().map(path_str),
+        pss_json_path: resp.pss_json_path.as_deref().map(path_str),
+        sweep_json_path: resp.sweep_json_path.as_deref().map(path_str),
         osdi: resp.osdi_paths.iter().map(|p| path_str(p)).collect(),
         em: (!resp.em_artifacts.is_empty()).then(|| em_summary(&resp.em_artifacts)),
         plots: plot_summaries(&resp.dataset),
@@ -3104,6 +3440,10 @@ struct AdjointPayload {
     dc_gradients: Vec<DcAdjointEntry>,
     chained_em_gradients: Vec<ChainedEmGradient>,
     em_artifacts: Vec<EmBlockArtifact>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    sp_param_gradients: BTreeMap<String, Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hb_adjoint: Option<serde_json::Value>,
 }
 
 fn run_adjoint(ctx: &Ctx, args: &AdjointArgs) -> CmdResult {
@@ -3138,6 +3478,8 @@ fn run_adjoint(ctx: &Ctx, args: &AdjointArgs) -> CmdResult {
         osdi_paths: args.osdi.clone(),
         param_overrides: parse_kv(&args.params, "--param")?,
         extra_includes: args.include.clone(),
+        adjoint_params: args.adjoint_params.clone(),
+        hb_gmres_threshold: args.hb_gmres_threshold,
         timeout_secs: args.timeout_secs,
     };
     let report = SimulationBus::new().run_adjoint(&db, &symbols, &req)?;
@@ -3151,6 +3493,8 @@ fn run_adjoint(ctx: &Ctx, args: &AdjointArgs) -> CmdResult {
         dc_gradients: report.dc_gradients.clone(),
         chained_em_gradients: report.chained_em_gradients.clone(),
         em_artifacts: report.em_artifacts.clone(),
+        sp_param_gradients: report.sp_param_gradients.clone(),
+        hb_adjoint: report.hb_adjoint.clone(),
     };
     if let Some(out) = &args.out {
         write_payload_json(out, &payload)?;
@@ -3163,10 +3507,18 @@ fn run_adjoint(ctx: &Ctx, args: &AdjointArgs) -> CmdResult {
             );
         }
         for g in &payload.chained_em_gradients {
-            println!(
-                "{}.{} @ {:.4e} Hz: d|S21|dB/dp = {:.6e}",
-                g.em_block, g.param_name, g.freq_hz, g.d_s21_db_dp
-            );
+            if let Some(dt) = g.d_target_dp {
+                let unit = g.target_units.as_deref().unwrap_or("linear");
+                println!(
+                    "{}.{} @ {:.4e} Hz: d({})/dp = {:.6e} [{}] (d|S21|dB/dp = {:.6e})",
+                    g.em_block, g.param_name, g.freq_hz, payload.target, dt, unit, g.d_s21_db_dp
+                );
+            } else {
+                println!(
+                    "{}.{} @ {:.4e} Hz: d|S21|dB/dp = {:.6e}",
+                    g.em_block, g.param_name, g.freq_hz, g.d_s21_db_dp
+                );
+            }
         }
     }
     ctx.emit("adjoint", true, "ok", ctx.cpu(SIM_DELEGATED), payload);
@@ -3439,6 +3791,247 @@ fn parse_si_arg(flag: &str, value: Option<&str>) -> SchemResult<Option<f64>> {
         .transpose()
 }
 
+fn parse_gamma_pair(s: &str) -> SchemResult<[f64; 2]> {
+    let (a, b) = s
+        .split_once(',')
+        .ok_or_else(|| SchemError::InvalidOp(format!("--gamma expects `re,im`, got `{s}`")))?;
+    let re: f64 = a
+        .trim()
+        .parse()
+        .map_err(|_| SchemError::InvalidOp(format!("invalid --gamma real part `{a}`")))?;
+    let im: f64 = b
+        .trim()
+        .parse()
+        .map_err(|_| SchemError::InvalidOp(format!("invalid --gamma imag part `{b}`")))?;
+    if !re.is_finite() || !im.is_finite() {
+        return Err(SchemError::InvalidOp(
+            "--gamma values must be finite".into(),
+        ));
+    }
+    Ok([re, im])
+}
+
+fn metric_meta(name: &str) -> (&'static str, &'static str, usize) {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "pae" | "pae_pct" => ("PAE", "%", 1),
+        "de" | "de_pct" => ("DE", "%", 2),
+        "pout" | "pout_dbm" => ("Pout", "dBm", 0),
+        "gain" | "gain_db" => ("Gain", "dB", 3),
+        "gt" | "gt_db" => ("Gt", "dB", 3),
+        "gp" | "gp_db" => ("Gp", "dB", 4),
+        "am_pm" | "am_pm_deg" => ("AM-PM", "deg", 5),
+        "imd3" | "imd3_dbc" => ("IMD3", "dBc", 4),
+        "oip3" | "oip3_dbm" => ("OIP3", "dBm", 2),
+        "dt" | "max_dt_k" => ("max ΔT", "K", 1),
+        _ => ("Metric", "", 0),
+    }
+}
+
+fn build_rf_sweep_plot_spec(
+    sw: &RfSweepJson,
+    kind: PlotKind,
+    args: &PlotArgs,
+) -> SchemResult<PlotSpec> {
+    let mut spec = PlotSpec {
+        kind,
+        width_px: args.width.clamp(64, 16_384),
+        height_px: args.height.clamp(64, 16_384),
+        smith_show_admittance: !args.no_admittance,
+        z0_ohm: 50.0,
+        ..PlotSpec::default()
+    };
+    let freq_hz = sw
+        .axes
+        .freq_hz
+        .first()
+        .copied()
+        .or_else(|| sw.points.iter().find_map(|p| p.freq_hz));
+    match kind {
+        PlotKind::LoadPullSmith => {
+            let metrics: Vec<String> = if args.metrics.is_empty() {
+                vec!["pae_pct".into(), "pout_dbm".into()]
+            } else {
+                args.metrics.clone()
+            };
+            let pin_slice = sw.pick_pin_slice(args.pin, &metrics[0]);
+            let mut contours = Vec::new();
+            let mut dots = Vec::new();
+            let mut opt_gamma = None;
+            let mut opt_label = None;
+            for (mi, m) in metrics.iter().enumerate() {
+                let (label, unit, slot) = metric_meta(m);
+                let mut samples = Vec::new();
+                for pt in &sw.points {
+                    if !pt.converged {
+                        continue;
+                    }
+                    if let (Some(ps), Some(pp)) = (pin_slice, pt.pin_dbm)
+                        && (ps - pp).abs() > 1e-6
+                    {
+                        continue;
+                    }
+                    if let (Some(g), Some(v)) = (pt.gamma(), pt.metric(m))
+                        && v.is_finite()
+                    {
+                        samples.push([g[0], g[1], v]);
+                        if mi == 0 {
+                            dots.push([g[0], g[1], pt.soa_severity()]);
+                        }
+                    }
+                }
+                if let Some(best) = samples.iter().max_by(|a, b| a[2].total_cmp(&b[2]))
+                    && mi == 0
+                {
+                    opt_gamma = Some([best[0], best[1]]);
+                    opt_label = Some(format!("{:.2} {unit} {label}", best[2]));
+                }
+                if !samples.is_empty() {
+                    contours.push(ContourSet {
+                        label: label.into(),
+                        unit: unit.into(),
+                        color_slot: slot,
+                        levels: vec![],
+                        samples,
+                    });
+                }
+            }
+            spec.title = args.title.clone().unwrap_or_else(|| {
+                let trimmed = sw.design.trim_start_matches(['*', ' ']);
+                let who = if trimmed.is_empty() { "RF" } else { trimmed };
+                format!("{who} Load Pull")
+            });
+            spec.rf = Some(RfPlotData {
+                contours,
+                sample_dots: dots,
+                gamma_opt: opt_gamma,
+                opt_label,
+                freq_hz,
+                pin_dbm: pin_slice,
+                ..RfPlotData::default()
+            });
+        }
+        PlotKind::PaPowerSweep => {
+            let gamma = match &args.gamma {
+                Some(g) => parse_gamma_pair(g)?,
+                None => sw
+                    .optimum
+                    .as_ref()
+                    .and_then(|o| o.gamma_opt_pae)
+                    .unwrap_or([0.0, 0.0]),
+            };
+            let pts = sw.pin_sweep_at_gamma(gamma);
+            if pts.is_empty() {
+                return Err(SchemError::InvalidOp(
+                    "no converged pin-sweep points found in RF sweep JSON".into(),
+                ));
+            }
+            let push_col =
+                |series: &mut Vec<RealSeries>, name: &str, unit: &str, group: usize, key: &str| {
+                    let mut x = Vec::new();
+                    let mut y = Vec::new();
+                    for pt in &pts {
+                        if let (Some(pin), Some(val)) = (pt.pin_dbm, pt.metric(key))
+                            && val.is_finite()
+                        {
+                            x.push(pin);
+                            y.push(val);
+                        }
+                    }
+                    if !x.is_empty() {
+                        series.push(RealSeries {
+                            name: name.into(),
+                            x,
+                            y,
+                            envelope: vec![],
+                            unit_y: unit.into(),
+                            axis_group: group,
+                        });
+                    }
+                };
+            push_col(&mut spec.real_series, "Pout", "dBm", 0, "pout_dbm");
+            push_col(&mut spec.real_series, "Gain", "dB", 0, "gain_db");
+            push_col(&mut spec.real_series, "PAE", "%", 1, "pae_pct");
+            push_col(&mut spec.real_series, "DE", "%", 1, "de_pct");
+            push_col(&mut spec.real_series, "AM-PM", "deg", 2, "am_pm_deg");
+            spec.x_label = "Pin (dBm)".into();
+            spec.y_label = "Pout / Gain / PAE".into();
+            spec.title = args.title.clone().unwrap_or_else(|| {
+                let trimmed = sw.design.trim_start_matches(['*', ' ']);
+                let who = if trimmed.is_empty() { "PA" } else { trimmed };
+                format!("{who} Power Sweep (Γ={:.2}{:+.2}j)", gamma[0], gamma[1])
+            });
+            let max_dt = pts
+                .iter()
+                .filter_map(|p| p.max_dt_k)
+                .filter(|v| v.is_finite())
+                .reduce(f64::max);
+            if max_dt.is_some() {
+                spec.rf = Some(RfPlotData {
+                    pa_markers: Some(rustschem_render::PaSweepMarkers {
+                        max_dt_k: max_dt,
+                        ..Default::default()
+                    }),
+                    ..RfPlotData::default()
+                });
+            }
+        }
+        _ => {
+            return Err(SchemError::InvalidOp(format!(
+                "plot kind `{}` does not accept direct RF sweep rendering",
+                kind.as_str()
+            )));
+        }
+    }
+    Ok(spec)
+}
+
+fn emit_direct_plot(
+    ctx: &Ctx,
+    args: &PlotArgs,
+    fmt: &'static str,
+    spec: &PlotSpec,
+    theme: &ThemePalette,
+) -> CmdResult {
+    let summary = write_plot_file(&args.out, spec, theme)?;
+    let payload = PlotCmdPayload {
+        dataset: path_str(&args.dataset),
+        format: fmt,
+        kind: spec.kind.as_str(),
+        out: path_str(&args.out),
+        out_format: args
+            .out
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase(),
+        theme: theme.name.clone(),
+        width: spec.width_px,
+        height: spec.height_px,
+        title: spec.title.clone(),
+        active_plot: Some(0),
+        plot_name: Some(fmt.into()),
+        expressions: vec![],
+        traces: vec![],
+        eye_unit_interval_s: spec.eye_unit_interval_s,
+        summary,
+        warnings: vec![],
+    };
+    if ctx.text() {
+        println!(
+            "plotted {} ({}) -> {} [theme={}]",
+            payload.dataset, payload.kind, payload.out, payload.theme
+        );
+    }
+    ctx.emit(
+        "plot",
+        true,
+        "ok",
+        ctx.cpu("scientific plot rendering runs on CPU"),
+        payload,
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
     let kind = PlotKind::parse(&args.kind)?;
     let theme = ThemePalette::builtin(&args.theme)?;
@@ -3448,6 +4041,27 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
             name: path_str(&args.dataset),
         }
         .into());
+    }
+    if args.spec_json {
+        let text = fs::read_to_string(&args.dataset).map_err(|e| io_err(&args.dataset, &e))?;
+        let mut spec: PlotSpec = serde_json::from_str(&text)
+            .map_err(|e| SchemError::InvalidJson(format!("{}: {e}", args.dataset.display())))?;
+        if let Some(t) = &args.title {
+            spec.title.clone_from(t);
+        }
+        return emit_direct_plot(ctx, args, "plot_spec_json", &spec, &theme);
+    }
+    if args
+        .dataset
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        && matches!(kind, PlotKind::LoadPullSmith | PlotKind::PaPowerSweep)
+        && let Ok(text) = fs::read_to_string(&args.dataset)
+        && peek_json_schema(&text).as_deref() == Some(RF_SWEEP_SCHEMA_V1)
+    {
+        let sw = RfSweepJson::from_json_str(&text, &path_str(&args.dataset))?;
+        let spec = build_rf_sweep_plot_spec(&sw, kind, args)?;
+        return emit_direct_plot(ctx, args, "rf_sweep_json", &spec, &theme);
     }
     let ds = SimDataset::load_path(&args.dataset, &ctx.limits)?;
     let plot = args
@@ -3476,18 +4090,22 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
     }
     let mut expressions = args.exprs.clone();
     if expressions.is_empty()
-        && matches!(kind, PlotKind::Smith | PlotKind::Bode)
+        && matches!(
+            kind,
+            PlotKind::Smith | PlotKind::Bode | PlotKind::StabilityCircles | PlotKind::Polar
+        )
         && let Some(p) = ds.plots.get(plot.unwrap_or(0))
         && p.plot_name == "S-Parameter Analysis"
     {
-        let defaults = if kind == PlotKind::Smith {
-            ["s11", "s22"]
-        } else {
-            ["s21", "s11"]
+        let defaults: &[&str] = match kind {
+            PlotKind::Smith => &["s11", "s22"],
+            PlotKind::StabilityCircles => &["s11", "s12", "s21", "s22"],
+            _ => &["s21", "s11"],
         };
         expressions.extend(
             defaults
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|n| p.variable(n).is_some())
                 .map(str::to_owned),
         );
@@ -3543,7 +4161,7 @@ fn run_plot(ctx: &Ctx, args: &PlotArgs) -> CmdResult {
             _ => rustschem_render::BusFormat::Hex,
         };
     }
-    if spec.real_series.is_empty() && spec.complex_series.is_empty() {
+    if spec.real_series.is_empty() && spec.complex_series.is_empty() && spec.rf.is_none() {
         return Err(SchemError::InvalidOp(format!(
             "no plottable traces for `{}` in {} (pass --expr)",
             kind.as_str(),
@@ -4449,5 +5067,144 @@ fn run_bench(ctx: &Ctx, args: &BenchArgs) -> CmdResult {
         }
     }
     ctx.emit("bench", true, "ok", gpu_report(ctx.device), payload);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_match(ctx: &Ctx, args: &MatchArgs) -> CmdResult {
+    use rustschem_rf_synth::{
+        MatchRequest, MatchTopologyKind, build_layout_edit_batch, build_schematic_edit_batch,
+        load_z_from_loadpull_json, load_z_from_sp_json, parse_complex_ohm, synthesize,
+    };
+    let map_err = |e: rustschem_rf_synth::SynthError| SchemError::InvalidOp(e.to_string());
+    let mut f0_hz = args.f0.as_deref().map(parse_si_number).transpose()?;
+    let mut z_load = args
+        .z_load
+        .as_deref()
+        .map(parse_complex_ohm)
+        .transpose()
+        .map_err(map_err)?;
+    let mut z_src = args
+        .z_src
+        .as_deref()
+        .map(parse_complex_ohm)
+        .transpose()
+        .map_err(map_err)?;
+
+    if let Some(lp_path) = &args.from_loadpull {
+        let raw = fs::read_to_string(lp_path)
+            .map_err(|e| SchemError::Io(format!("{}: {e}", lp_path.display())))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| SchemError::InvalidOp(format!("invalid load-pull JSON: {e}")))?;
+        let (z_opt, f_opt) =
+            load_z_from_loadpull_json(&val, &args.lp_metric, args.z0).map_err(map_err)?;
+        if z_load.is_none() {
+            z_load = Some(z_opt);
+        } else if z_src.is_none() {
+            z_src = Some(z_opt);
+        }
+        if f0_hz.is_none() {
+            f0_hz = f_opt;
+        }
+    }
+    let f0_hz = f0_hz.ok_or_else(|| SchemError::InvalidOp("missing `--f0` frequency".into()))?;
+    if let Some(sp_path) = &args.from_sp {
+        let raw = fs::read_to_string(sp_path)
+            .map_err(|e| SchemError::Io(format!("{}: {e}", sp_path.display())))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| SchemError::InvalidOp(format!("invalid sp-json: {e}")))?;
+        let z_sp = load_z_from_sp_json(&val, args.sp_port, f0_hz, args.z0, args.conjugate_sp)
+            .map_err(map_err)?;
+        if z_src.is_none() {
+            z_src = Some(z_sp);
+        } else if z_load.is_none() {
+            z_load = Some(z_sp);
+        }
+    }
+    let z_src = z_src.unwrap_or([args.z0, 0.0]);
+    let z_load = z_load.unwrap_or([args.z0, 0.0]);
+    let topology = MatchTopologyKind::parse(&args.topology).map_err(map_err)?;
+    let req = MatchRequest {
+        z_src,
+        z_load,
+        f0_hz,
+        q_target: args.q_target,
+        pdk: args.pdk.clone(),
+        topology,
+        q_l: args.ql,
+        q_c: args.qc,
+        tl_alpha_np_per_m: args.alpha,
+        tl_z0_ohm: args.tl_z0,
+        tl_eps_eff: args.eps_eff,
+        xfmr_k: args.xfmr_k,
+    };
+    let report = synthesize(&req).map_err(map_err)?;
+    if let Some(out) = &args.out {
+        let bytes =
+            serde_json::to_vec_pretty(&report).map_err(|e| SchemError::InvalidOp(e.to_string()))?;
+        fs::write(out, bytes).map_err(|e| SchemError::Io(format!("{}: {e}", out.display())))?;
+    }
+    let mut schem_edit_path = None;
+    let mut layout_edit_path = None;
+    if args.out_schem_edit.is_some() || args.out_layout_edit.is_some() {
+        let cand = report.candidates.get(args.index).ok_or_else(|| {
+            SchemError::InvalidOp(format!(
+                "--index {} out of range ({} candidates)",
+                args.index,
+                report.candidates.len()
+            ))
+        })?;
+        if let Some(p) = &args.out_schem_edit {
+            let batch = build_schematic_edit_batch(
+                cand,
+                args.schem_base_rev.as_deref(),
+                &args.in_net,
+                &args.out_net,
+                &args.gnd_net,
+            );
+            fs::write(p, serde_json::to_vec_pretty(&batch).unwrap())
+                .map_err(|e| SchemError::Io(format!("{}: {e}", p.display())))?;
+            schem_edit_path = Some(p.display().to_string());
+        }
+        if let Some(p) = &args.out_layout_edit {
+            let batch = build_layout_edit_batch(cand, args.layout_base_rev.as_deref(), &args.cell);
+            fs::write(p, serde_json::to_vec_pretty(&batch).unwrap())
+                .map_err(|e| SchemError::Io(format!("{}: {e}", p.display())))?;
+            layout_edit_path = Some(p.display().to_string());
+        }
+    }
+    if ctx.text() {
+        println!(
+            "match @ {:.4} GHz (Zs={:+.3}{:+.3}j, ZL={:+.3}{:+.3}j, {} candidates):",
+            f0_hz * 1e-9,
+            z_src[0],
+            z_src[1],
+            z_load[0],
+            z_load[1],
+            report.candidates.len()
+        );
+        for (i, c) in report.candidates.iter().take(10).enumerate() {
+            println!(
+                "  [{i}] {:<30} IL={:.3} dB  S11={:.2} dB  BW10={:.3} GHz  ({} elems)",
+                c.variant,
+                c.il_db,
+                c.s11_db,
+                c.bw_10db_ghz,
+                c.elements.len()
+            );
+        }
+    }
+    let payload = serde_json::json!({
+        "report": report,
+        "selected_index": args.index,
+        "schematic_edit_batch": schem_edit_path,
+        "layout_edit_batch": layout_edit_path,
+    });
+    ctx.emit(
+        "match",
+        true,
+        "ok",
+        ctx.cpu("matching synthesis runs on CPU"),
+        payload,
+    );
     Ok(ExitCode::SUCCESS)
 }

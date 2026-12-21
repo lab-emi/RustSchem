@@ -2124,12 +2124,25 @@ pub fn plot_domain(p: &PlotBlock) -> PlotDomain {
 #[must_use]
 pub const fn domain_supports(kind: PlotKind, domain: PlotDomain) -> bool {
     match kind {
-        PlotKind::Bode => matches!(domain, PlotDomain::Ac | PlotDomain::SParam),
-        PlotKind::Smith => matches!(domain, PlotDomain::SParam | PlotDomain::Ac),
+        PlotKind::Bode | PlotKind::StabilityCircles => {
+            matches!(domain, PlotDomain::Ac | PlotDomain::SParam)
+        }
+        PlotKind::Smith | PlotKind::Polar => {
+            matches!(
+                domain,
+                PlotDomain::SParam | PlotDomain::Ac | PlotDomain::Frequency
+            )
+        }
         // FFT also accepts a supplied real spectrum (frequency axis, e.g. from CSV).
         PlotKind::Fft => matches!(domain, PlotDomain::Time | PlotDomain::Frequency),
-        PlotKind::Mixed | PlotKind::Eye => matches!(domain, PlotDomain::Time),
-        PlotKind::Waveform | PlotKind::Sweep | PlotKind::Histogram => true,
+        PlotKind::Mixed | PlotKind::Eye | PlotKind::DynamicLoadLine => {
+            matches!(domain, PlotDomain::Time | PlotDomain::Sweep)
+        }
+        PlotKind::Waveform
+        | PlotKind::Sweep
+        | PlotKind::Histogram
+        | PlotKind::LoadPullSmith
+        | PlotKind::PaPowerSweep => true,
     }
 }
 
@@ -2137,10 +2150,17 @@ fn domain_requirement(kind: PlotKind) -> &'static str {
     match kind {
         PlotKind::Bode => "Bode requires an AC or S-Parameter analysis",
         PlotKind::Smith => "Smith requires complex S-parameters (an S-Parameter or AC analysis)",
+        PlotKind::StabilityCircles => "Stability circles require a 2-port S-Parameter analysis",
+        PlotKind::Polar => "Polar requires complex frequency-domain traces",
+        PlotKind::DynamicLoadLine => "Dynamic load-line requires a transient or HB waveform",
         PlotKind::Fft => "FFT requires a transient (time-domain) analysis with at least 8 samples",
         PlotKind::Mixed => "Mixed requires a transient and digital traces",
         PlotKind::Eye => "Eye requires a transient (time-domain) analysis with at least 8 samples",
-        PlotKind::Waveform | PlotKind::Sweep | PlotKind::Histogram => "",
+        PlotKind::Waveform
+        | PlotKind::Sweep
+        | PlotKind::Histogram
+        | PlotKind::LoadPullSmith
+        | PlotKind::PaPowerSweep => "",
     }
 }
 
@@ -2163,7 +2183,12 @@ pub fn plot_domain_mismatch(
         None if ds.touchstone.is_some() => {
             matches!(
                 kind,
-                PlotKind::Bode | PlotKind::Smith | PlotKind::Waveform | PlotKind::Sweep
+                PlotKind::Bode
+                    | PlotKind::Smith
+                    | PlotKind::StabilityCircles
+                    | PlotKind::Polar
+                    | PlotKind::Waveform
+                    | PlotKind::Sweep
             )
         }
         None => true,
@@ -2273,7 +2298,10 @@ pub fn build_plot_spec_from_dataset(dataset: Option<&SimDataset>, req: &PlotRequ
                 continue;
             }
         };
-        if matches!(kind, PlotKind::Bode | PlotKind::Smith) {
+        if matches!(
+            kind,
+            PlotKind::Bode | PlotKind::Smith | PlotKind::StabilityCircles | PlotKind::Polar
+        ) {
             match to_complex_series(expr, value) {
                 Some(c) => spec.complex_series.push(c),
                 None => errors.push(format!("{expr}: scalar result cannot be plotted")),
@@ -2354,6 +2382,11 @@ pub const fn kind_label(kind: PlotKind) -> &'static str {
         PlotKind::Eye => "Eye",
         PlotKind::Sweep => "Sweep",
         PlotKind::Histogram => "Histogram",
+        PlotKind::LoadPullSmith => "Load Pull",
+        PlotKind::StabilityCircles => "Stability",
+        PlotKind::DynamicLoadLine => "Load Line",
+        PlotKind::PaPowerSweep => "PA Sweep",
+        PlotKind::Polar => "Polar",
     }
 }
 
@@ -2377,14 +2410,21 @@ pub fn select_plot_index(ds: &SimDataset, kind: PlotKind) -> Option<usize> {
             .position(|p| p.num_points > 0 && plot_domain(p) == want)
     };
     let order: &[PlotDomain] = match kind {
-        PlotKind::Smith => &[PlotDomain::SParam, PlotDomain::Ac],
+        PlotKind::Smith | PlotKind::StabilityCircles | PlotKind::Polar => {
+            &[PlotDomain::SParam, PlotDomain::Ac, PlotDomain::Frequency]
+        }
         PlotKind::Bode => &[PlotDomain::Ac, PlotDomain::SParam],
         PlotKind::Mixed
         | PlotKind::Waveform
         | PlotKind::Fft
         | PlotKind::Eye
-        | PlotKind::Histogram => &[PlotDomain::Time, PlotDomain::Sweep, PlotDomain::Frequency],
-        PlotKind::Sweep => &[PlotDomain::Sweep, PlotDomain::Time, PlotDomain::Ac],
+        | PlotKind::Histogram
+        | PlotKind::DynamicLoadLine => {
+            &[PlotDomain::Time, PlotDomain::Sweep, PlotDomain::Frequency]
+        }
+        PlotKind::Sweep | PlotKind::LoadPullSmith | PlotKind::PaPowerSweep => {
+            &[PlotDomain::Sweep, PlotDomain::Time, PlotDomain::Ac]
+        }
     };
     order
         .iter()
@@ -2412,15 +2452,21 @@ pub fn is_sparam_expr(expr: &str) -> bool {
 #[must_use]
 pub fn default_expressions(ds: &SimDataset, plot: Option<usize>, kind: PlotKind) -> Vec<String> {
     let want = match kind {
-        PlotKind::Mixed | PlotKind::Waveform | PlotKind::Sweep => 4,
-        PlotKind::Bode | PlotKind::Smith => 2,
-        PlotKind::Fft | PlotKind::Eye | PlotKind::Histogram => 1,
+        PlotKind::Mixed
+        | PlotKind::Waveform
+        | PlotKind::Sweep
+        | PlotKind::StabilityCircles
+        | PlotKind::PaPowerSweep => 4,
+        PlotKind::Bode | PlotKind::Smith | PlotKind::DynamicLoadLine | PlotKind::Polar => 2,
+        PlotKind::Fft | PlotKind::Eye | PlotKind::Histogram | PlotKind::LoadPullSmith => 1,
     };
     if let Some(p) = plot.and_then(|i| ds.plots.get(i)) {
         if plot_domain(p) == PlotDomain::SParam {
             // Smith: reflection + transmission; Bode: gain first.
             let wanted: &[&str] = match kind {
                 PlotKind::Smith => &["s11", "s21", "s22"],
+                PlotKind::StabilityCircles => &["s11", "s12", "s21", "s22"],
+                PlotKind::Polar => &["s21", "s11"],
                 _ => &["s21", "s11", "s22"],
             };
             let picked: Vec<String> = wanted
@@ -2454,6 +2500,14 @@ pub fn default_expressions(ds: &SimDataset, plot: Option<usize>, kind: PlotKind)
         return match (kind, t.num_ports) {
             (PlotKind::Smith, n) if n >= 2 => vec!["s11".to_owned(), "s22".to_owned()],
             (PlotKind::Smith, _) => vec!["s11".to_owned()],
+            (PlotKind::StabilityCircles, n) if n >= 2 => {
+                vec![
+                    "s11".to_owned(),
+                    "s12".to_owned(),
+                    "s21".to_owned(),
+                    "s22".to_owned(),
+                ]
+            }
             (_, n) if n >= 2 => vec!["s21".to_owned(), "s11".to_owned()],
             _ => vec!["s11".to_owned()],
         };
@@ -2591,6 +2645,29 @@ fn finish_spec(
             spec.y_label = "Magnitude".to_owned();
         }
         PlotKind::Smith => spec.y_label = "Reflection coefficient".to_owned(),
+        PlotKind::LoadPullSmith => spec.y_label = "Load reflection coefficient".to_owned(),
+        PlotKind::StabilityCircles => spec.y_label = "Stability circles".to_owned(),
+        PlotKind::Polar => spec.y_label = "Polar magnitude".to_owned(),
+        PlotKind::DynamicLoadLine => {
+            if spec.real_series.len() >= 2 {
+                let x = spec.real_series.remove(0);
+                let mut y = spec.real_series.remove(0);
+                let n = x.y.len().min(y.y.len());
+                spec.x_label = x.name.clone();
+                spec.y_label = y.name.clone();
+                y.name = format!("{} vs {}", y.name, x.name);
+                y.x = x.y[..n].to_vec();
+                y.y.truncate(n);
+                spec.real_series.insert(0, y);
+            } else {
+                spec.x_label = "V (V)".to_owned();
+                spec.y_label = "I (A)".to_owned();
+            }
+        }
+        PlotKind::PaPowerSweep => {
+            spec.x_label = "Pin (dBm)".to_owned();
+            spec.y_label = "Pout / Gain / PAE".to_owned();
+        }
         PlotKind::Fft => {
             if !freq_axis {
                 for s in &mut spec.real_series {

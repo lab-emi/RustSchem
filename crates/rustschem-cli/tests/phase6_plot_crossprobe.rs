@@ -622,7 +622,14 @@ fn cli_plot_all_modes_from_real_rustspice_and_rustems() {
 
     // --- Invalid input is exit 2 --------------------------------------------------------------
     for bad in [
-        vec!["plot", s(&raw), "--kind", "polar", "--out", "x.svg"],
+        vec![
+            "plot",
+            s(&raw),
+            "--kind",
+            "nonexistent_kind",
+            "--out",
+            "x.svg",
+        ],
         vec!["plot", s(&raw), "--expr", "v(nope)", "--out", "x.svg"],
         vec!["plot", s(&raw), "--x1", "1u", "--out", "x.svg"],
         vec!["plot", s(&raw), "--out", "x.bmp"],

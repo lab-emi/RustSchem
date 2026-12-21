@@ -18,12 +18,14 @@ pub mod expr;
 pub mod hdl;
 pub mod plugin;
 pub mod registry;
+pub mod rf_dataset;
 pub mod rustems;
 pub mod rustspice;
 
 pub use bus::{
-    AdjointChainReport, AdjointRequest, EmExtractOptions, EmExtractReport, SimRequest, SimResponse,
-    SimulationBus,
+    AdjointChainReport, AdjointRequest, ChainedEmGradient, EmExtractOptions, EmExtractReport,
+    MixedModeKind, RfAdjointTarget, SimRequest, SimResponse, SimulationBus, apply_analysis_filter,
+    eval_rf_target_adjoint, parse_rf_adjoint_target,
 };
 pub use dataset::{
     EnvelopeBin, EnvelopeMipMap, PlotBlock, SimDataset, TouchstoneNetwork, TraceKind, TraceVector,
@@ -38,6 +40,11 @@ pub use plugin::{PluginRunOutput, load_all_simulator_manifests, run_plugin_manif
 pub use registry::{
     SimulatorKind, SimulatorManifest, SimulatorProbeReport, builtin_simulator_manifests,
     probe_simulator, resolve_simulator_executable,
+};
+pub use rf_dataset::{
+    HB_SCHEMA_V1, HbDatasetJson, HbHarmonic, HbPortData, HbSummary, PSS_SCHEMA_V1,
+    RF_SWEEP_SCHEMA_V1, RfSweepAxes, RfSweepJson, RfSweepOptimum, RfSweepPoint, SoaViolationJson,
+    peek_json_schema,
 };
 pub use rustems::{
     EmBlockArtifact, EmCacheConfig, EmParamGradEntry, RustEmsAdapter, RustEmsAdjointResult,

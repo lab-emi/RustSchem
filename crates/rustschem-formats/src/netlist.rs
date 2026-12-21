@@ -14,9 +14,9 @@ use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use rustschem_core::{
-    AnalysisKind, AnalysisRec, Diagnostic, InstanceRec, PinDirection, ResolvedPin, SchemError,
-    SchemResult, SchematicDb, Severity, SymbolDoc, connectivity::extract_connectivity,
-    erc::rail_kind, parse_si_number,
+    AnalysisKind, AnalysisRec, Diagnostic, EmBlockSpec, InstanceRec, LabelKind, PinDirection,
+    ResolvedPin, ResourceLimits, SchemError, SchemResult, SchematicDb, Severity, SymbolDoc,
+    connectivity::extract_connectivity, erc::rail_kind, eval_param_expr, parse_si_number,
 };
 use rustschem_symbols::{SymbolLibrary, build_subsheet_symbol};
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,9 @@ pub struct NetlistOptions {
     pub em_subckt_names: BTreeMap<String, String>,
     /// Optional extra SPICE `.include` paths (e.g. Vector-Fit macromodel files).
     pub extra_includes: Vec<String>,
+    /// Force native RF port cards (`P... portnum=... z0=...`) even when the sheet stores
+    /// no enabled `.sp` / `.hb` / `.pss` analysis card (e.g. `rustschem netlist --analysis sp`).
+    pub force_rf_ports: bool,
 }
 
 impl Default for NetlistOptions {
@@ -94,6 +97,7 @@ impl Default for NetlistOptions {
             em_resolved_files: BTreeMap::new(),
             em_subckt_names: BTreeMap::new(),
             extra_includes: Vec::new(),
+            force_rf_ports: false,
         }
     }
 }
@@ -179,6 +183,135 @@ pub(crate) fn sheet_order(db: &SchematicDb) -> SchemResult<(Vec<&SchematicDb>, u
 type Sheets<'a> = BTreeMap<&'a str, &'a SchematicDb>;
 type Params = BTreeMap<String, String>;
 
+/// Analyses carried by the deck being rendered: they decide how `rf_ems:rf_port` is emitted.
+#[derive(Debug, Clone, Copy, Default)]
+struct DeckMode {
+    /// An enabled `.sp` / `.hb` / `.pss` analysis: RF ports become port cards.
+    sp: bool,
+    /// An enabled `.hb` / `.pss` analysis: driven RF ports carry `type=sine` / `dc=`.
+    large_signal_rf: bool,
+    /// An enabled `.ac` / `.noise` / `.sp` analysis, or no analysis cards at all: the
+    /// excitation port carries `AC 1` (dialects without native S-parameter ports).
+    small_signal: bool,
+}
+
+impl DeckMode {
+    fn of(db: &SchematicDb, include_analyses: bool, force_rf_ports: bool) -> Self {
+        let has = |kinds: &[AnalysisKind]| {
+            db.analyses
+                .iter()
+                .any(|(_, a)| a.enabled && kinds.contains(&a.kind))
+        };
+        let large_signal_rf = include_analyses && has(&[AnalysisKind::Hb, AnalysisKind::Pss]);
+        let sp =
+            force_rf_ports || large_signal_rf || (include_analyses && has(&[AnalysisKind::Sp]));
+        Self {
+            sp,
+            large_signal_rf,
+            small_signal: !include_analyses
+                || force_rf_ports
+                || has(&[AnalysisKind::Ac, AnalysisKind::Noise, AnalysisKind::Sp]),
+        }
+    }
+}
+
+/// Validated CDL subcircuit identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+fn cdl_identifier(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Identity of an EM block's physical source (geometry, port file, stackup, parameters): two
+/// instances with the same identity are the same layout cell and share one CDL master.
+fn em_identity(em: &EmBlockSpec) -> String {
+    let mut h = Sha256::new();
+    let mut field = |tag: &str, value: &str| {
+        h.update(tag.as_bytes());
+        h.update([0u8]);
+        h.update((value.len() as u64).to_le_bytes());
+        h.update(value.as_bytes());
+    };
+    field("source", em.source.trim());
+    field("ports", em.ports.as_deref().unwrap_or("").trim());
+    field("stackup", em.stackup.trim());
+    for (k, v) in &em.params {
+        field("param", k);
+        field("value", &v.to_bits().to_string());
+    }
+    format!("{:x}", h.finalize())
+}
+
+fn em_source_stem(source: &str) -> String {
+    let file = source.rsplit(['/', '\\']).next().unwrap_or(source);
+    let stem = file.split_once('.').map_or(file, |(s, _)| s);
+    let mut out: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if out.is_empty() {
+        out.push_str("block");
+    }
+    out
+}
+
+/// Deterministic CDL masters for every EM-backed instance of the hierarchy, keyed by
+/// [`em_identity`]: `em_<cdl_master>` when set explicitly, else `em_<gds_stem>` when the stem
+/// names a single identity, else `em_<gds_stem>_<hash8>`.
+fn em_cdl_masters(order: &[&SchematicDb]) -> SchemResult<BTreeMap<String, String>> {
+    let mut explicit: BTreeMap<String, String> = BTreeMap::new();
+    let mut stems: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for sheet in order {
+        for (_, inst) in sheet.instances.iter() {
+            let Some(em) = &inst.em_block else { continue };
+            let id = em_identity(em);
+            if let Some(master) = &em.cdl_master {
+                let master = master.trim();
+                if !cdl_identifier(master) {
+                    return Err(SchemError::InvalidOp(format!(
+                        "{}: em_block.cdl_master `{master}` is not a CDL identifier \
+                         ([A-Za-z_][A-Za-z0-9_]*)",
+                        inst.refdes
+                    )));
+                }
+                explicit.insert(id, master.to_owned());
+            } else {
+                stems
+                    .entry(em_source_stem(&em.source))
+                    .or_default()
+                    .insert(id);
+            }
+        }
+    }
+    let taken: BTreeSet<String> = explicit.values().cloned().collect();
+    let mut masters = explicit.clone();
+    for (stem, ids) in stems {
+        for id in ids.iter().filter(|id| !explicit.contains_key(*id)) {
+            let plain = format!("em_{stem}");
+            let name = if ids.len() == 1 && !taken.contains(&plain) {
+                plain
+            } else {
+                format!("em_{stem}_{}", &id[..8])
+            };
+            masters.insert(id.clone(), name);
+        }
+    }
+    Ok(masters)
+}
+
+/// Per-sheet rendering context shared by every device of the sheet.
+struct SheetCtx<'a> {
+    mode: DeckMode,
+    pdk: Option<PdkKind>,
+    /// Reference node of EM blocks without a `REF` pin (sheet ground, `0` when absent).
+    em_ref: String,
+    /// Some `rf_port` on the sheet is explicitly driven (`pwr_dbm` and `freq` set).
+    driven_ports: bool,
+    /// Sheet parameters after overrides: numeric environment of RF-port values.
+    params: &'a Params,
+    /// CDL masters of EM blocks ([`em_cdl_masters`]).
+    em_masters: &'a BTreeMap<String, String>,
+}
+
 /// Generate a deterministic hierarchical netlist from `db`.
 pub fn generate_netlist(
     db: &SchematicDb,
@@ -187,12 +320,13 @@ pub fn generate_netlist(
 ) -> SchemResult<NetlistOutput> {
     let (order, _) = sheet_order(db)?;
     let sheets: Sheets = order.iter().map(|&s| (s.name.as_str(), s)).collect();
-    let sp = opts.include_analyses
-        && db
-            .analyses
-            .iter()
-            .any(|(_, a)| a.enabled && a.kind == AnalysisKind::Sp);
+    let mode = DeckMode::of(db, opts.include_analyses, opts.force_rf_ports);
     let dialect = opts.dialect;
+    let em_masters = if dialect == Cdl {
+        em_cdl_masters(&order)?
+    } else {
+        BTreeMap::new()
+    };
     let mut diagnostics = Vec::new();
     let mut text = match dialect {
         Spectre => "simulator lang=spectre\n".to_string(),
@@ -243,8 +377,9 @@ pub fn generate_netlist(
                 &sheets,
                 symbols,
                 opts,
-                sp,
+                mode,
                 pdk,
+                &em_masters,
             )
         })
         .collect();
@@ -256,6 +391,10 @@ pub fn generate_netlist(
         diagnostics.extend(sheet.diagnostics);
     }
     if !matches!(dialect, Cdl | Verilog) {
+        if matches!(dialect, RustSpice | Ngspice | Xyce) {
+            let injected = crate::rf_models::auto_inject_rf_subckts(&text, &opts.extra_includes);
+            text.push_str(&injected);
+        }
         if opts.include_analyses {
             let mut analyses: Vec<_> = db
                 .analyses
@@ -310,7 +449,7 @@ fn symbol<'a>(
     if let Some(name) = master(inst) {
         return Some(Cow::Owned(build_subsheet_symbol(name, sheets[name])));
     }
-    if inst.symbol == "rf_ems:snp_nport" {
+    if matches!(inst.symbol.as_str(), "rf_ems:snp_nport" | "rf_ems:em_nport") {
         return symbols.resolve_instance(db, inst).map(Cow::Owned);
     }
     // Threshold variants have the same terminals and sizing parameters.
@@ -487,14 +626,16 @@ fn resolve_devices<'a>(
     Ok(devices)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_sheet(
     db: &SchematicDb,
     top: bool,
     sheets: &Sheets<'_>,
     symbols: &SymbolLibrary,
     opts: &NetlistOptions,
-    sp: bool,
+    mode: DeckMode,
     pdk: Option<PdkKind>,
+    em_masters: &BTreeMap<String, String>,
 ) -> SchemResult<Rendered> {
     let mut result = Rendered::default();
     let dialect = opts.dialect;
@@ -564,9 +705,19 @@ fn render_sheet(
             }
         }
     }
+    let ctx = SheetCtx {
+        mode,
+        pdk,
+        em_ref: em_reference_net(&nets, &ports),
+        driven_ports: devices
+            .iter()
+            .any(|d| d.inst.symbol == "rf_ems:rf_port" && d.port_drive(opts).is_some()),
+        params: &params,
+        em_masters,
+    };
     let lines: Vec<_> = devices
         .par_iter()
-        .map(|device| device.render(opts, sp, pdk))
+        .map(|device| device.render(opts, &ctx))
         .collect();
     for line in lines {
         let (card, diagnostic) = line?;
@@ -581,6 +732,22 @@ fn render_sheet(
         _ => {}
     }
     Ok(result)
+}
+
+/// Reference node of EM blocks without a `REF` pin: the global ground `0` when the sheet uses
+/// it, else the sheet's ground rail (`vss`, `gnd!`, ... — e.g. a subcircuit's local return
+/// port), else `0`.
+fn em_reference_net(nets: &BTreeSet<&str>, ports: &[&str]) -> String {
+    if nets.iter().any(|n| ground(n)) {
+        return "0".into();
+    }
+    nets.iter()
+        .chain(ports)
+        .copied()
+        .filter(|n| rail_kind(n) == Some(LabelKind::Ground))
+        .min()
+        .unwrap_or("0")
+        .to_owned()
 }
 
 fn assignments(params: &Params) -> String {
@@ -629,6 +796,76 @@ fn prefixed(prefix: &str, name: &str) -> String {
         name.into()
     } else {
         format!("{prefix}{name}")
+    }
+}
+
+/// Compact deterministic SPICE number: 12 significant digits, plain decimal in
+/// `[1e-4, 1e9)`, exponent form otherwise.
+fn spice_num(v: f64) -> String {
+    let r: f64 = format!("{v:.11e}").parse().unwrap_or(v);
+    if r == 0.0 || (1e-4..1e9).contains(&r.abs()) {
+        format!("{r}")
+    } else {
+        format!("{r:e}")
+    }
+}
+
+/// Port reference impedance `z0`: `R`, `R+jX`, `R-jX`, `R+Xj`, `R-Xj` or `(R,X)`, each part a
+/// number or a sheet-parameter expression. `re` is `None` when the real part does not
+/// evaluate numerically (it is then emitted verbatim as `re_text`).
+#[derive(Debug, Clone, PartialEq)]
+struct PortZ {
+    re_text: String,
+    re: Option<f64>,
+    im: f64,
+}
+
+impl PortZ {
+    fn parse(raw: &str, eval: &dyn Fn(&str) -> Option<f64>) -> Self {
+        let text = raw.trim();
+        let real = |t: &str| Self {
+            re_text: t.to_owned(),
+            re: eval(t),
+            im: 0.0,
+        };
+        // Complex syntax whose parts do not evaluate keeps `im = NaN` so the caller fails
+        // closed instead of emitting the raw text as a resistance.
+        let complex = |re: &str, im: &str| -> Self {
+            let re_text = re.trim();
+            Self {
+                re_text: re_text.to_owned(),
+                re: eval(re_text),
+                im: eval(im.trim()).unwrap_or(f64::NAN),
+            }
+        };
+        if let Some(pair) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')'))
+            && let Some((re, im)) = pair.split_once(',')
+        {
+            return complex(re, im);
+        }
+        // Split at the last sign that is not an exponent sign, then require a `j` marker.
+        let bytes = text.as_bytes();
+        let split = (1..bytes.len()).rev().find(|&i| {
+            matches!(bytes[i], b'+' | b'-')
+                && !(matches!(bytes[i - 1], b'e' | b'E')
+                    && i >= 2
+                    && (bytes[i - 2].is_ascii_digit() || bytes[i - 2] == b'.'))
+        });
+        if let Some(i) = split {
+            let (re, im) = text.split_at(i);
+            let (sign, im) = im.split_at(1);
+            let im = im.trim();
+            let mag = im
+                .strip_suffix(['j', 'J'])
+                .or_else(|| im.strip_prefix(['j', 'J']));
+            if let Some(mag) = mag {
+                let mag = if mag.trim().is_empty() { "1" } else { mag };
+                if !re.trim().is_empty() {
+                    return complex(re, &format!("{sign}{mag}"));
+                }
+            }
+        }
+        real(text)
     }
 }
 
@@ -684,11 +921,170 @@ impl Device<'_> {
         params
     }
 
+    /// Explicit instance value of `key` (a `<refdes>.<key>` override, else the instance
+    /// parameter), ignoring symbol defaults.
+    fn explicit(&self, opts: &NetlistOptions, key: &str) -> Option<String> {
+        let inst = self.inst;
+        opts.param_overrides
+            .get(&format!("{}.{key}", inst.refdes))
+            .or_else(|| {
+                inst.params
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| v)
+            })
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// `(pwr_dbm, freq)` of an explicitly driven RF port (`pwr_dbm` and `freq` both set on the
+    /// instance; `pwr_dbm = off|none` keeps the port undriven).
+    fn port_drive(&self, opts: &NetlistOptions) -> Option<(String, String)> {
+        let pwr = self.explicit(opts, "pwr_dbm")?;
+        if matches!(pwr.to_ascii_lowercase().as_str(), "off" | "none") {
+            return None;
+        }
+        Some((pwr, self.explicit(opts, "freq")?))
+    }
+
+    fn net(&self, pin: &str) -> &str {
+        self.pins
+            .iter()
+            .find(|(p, _)| p == pin)
+            .map_or("0", |(_, n)| n.as_str())
+    }
+
+    /// `rf_ems:rf_port` in a SPICE-family dialect.
+    ///
+    /// - `.sp` decks: an S-parameter port (`P<num> P N portnum=<num> z0=<z0>` for RustSpice, the
+    ///   ngspice `V ... portnum <num> z0 <z0>` form), complex `z0` kept verbatim.
+    /// - every other deck: an exact Thevenin port — internal node `<refdes>_int`, source
+    ///   `V<refdes>_src` (`DC <vdc>`, `SIN(<vdc> <vamp> <freq> 0 0 <phase>)` when driven with
+    ///   `vamp = sqrt(8 Re(z0) P_av)`, `AC 1` on the small-signal excitation port) behind the
+    ///   series `R<refdes>_z0 = Re(z0)` (plus `L`/`C` for `Im(z0)` at the port frequency). An
+    ///   undriven, unbiased port is the bare `z0` termination.
+    fn render_rf_port(
+        &self,
+        opts: &NetlistOptions,
+        ctx: &SheetCtx<'_>,
+        params: &Params,
+    ) -> SchemResult<(String, Option<Diagnostic>)> {
+        let name = &self.inst.refdes;
+        let (p, n) = (self.net("P"), self.net("N"));
+        let get = |key: &str| params.get(key).map_or("", |v| v.trim());
+        let (num, z0) = (get("num"), get("z0"));
+        let dialect = opts.dialect;
+        if ctx.mode.sp && dialect == RustSpice {
+            let mut card = format!("{} {p} {n} portnum={num} z0={z0}", prefixed("P", num));
+            if ctx.mode.large_signal_rf {
+                if let Some(vdc) = self.explicit(opts, "vdc") {
+                    write!(card, " dc={vdc}").unwrap();
+                }
+                if let Some((pwr, freq)) = self.port_drive(opts) {
+                    let phase = self.explicit(opts, "phase").unwrap_or_else(|| "0".into());
+                    write!(card, " type=sine freq={freq} dbm={pwr} phase={phase}").unwrap();
+                }
+            }
+            return Ok((card, None));
+        }
+        if ctx.mode.sp && dialect == Ngspice {
+            return Ok((
+                format!(
+                    "{} {p} {n} DC 0 AC 1 portnum {num} z0 {z0}",
+                    prefixed("V", name)
+                ),
+                None,
+            ));
+        }
+        let fail = |what: String| SchemError::InvalidOp(format!("{name}: rf_port {what}"));
+        let limits = ResourceLimits::default();
+        let eval = |expr: &str| eval_param_expr(expr, ctx.params, &limits).ok();
+        let z = PortZ::parse(z0, &eval);
+        let drive = self.port_drive(opts);
+        let vdc = self.explicit(opts, "vdc").unwrap_or_else(|| "0".into());
+        let phase = self.explicit(opts, "phase").unwrap_or_else(|| "0".into());
+        let biased = eval(&vdc).is_none_or(|v| v != 0.0);
+        let ac = ctx.mode.small_signal
+            && match drive {
+                Some(_) => true,
+                // Without an explicitly driven port, port 1 is the small-signal excitation.
+                None => !ctx.driven_ports && eval(num) == Some(1.0),
+            };
+        if !z.im.is_finite() {
+            return Err(fail(format!("z0 `{z0}` does not evaluate to a number")));
+        }
+        let resistance = match z.re {
+            Some(r) if r > 0.0 && r.is_finite() => spice_num(r),
+            Some(_) => return Err(fail(format!("z0 `{z0}` needs a positive real part"))),
+            None if z.im == 0.0 => z.re_text.clone(),
+            None => return Err(fail(format!("z0 `{z0}` does not evaluate to a number"))),
+        };
+        // Series reactance of Im(z0) at the port frequency.
+        let reactive = if z.im == 0.0 {
+            None
+        } else {
+            let freq = drive
+                .as_ref()
+                .map(|(_, f)| f.clone())
+                .unwrap_or_else(|| get("freq").to_owned());
+            let w = eval(&freq)
+                .filter(|f| *f > 0.0 && f.is_finite())
+                .map(|f| std::f64::consts::TAU * f)
+                .ok_or_else(|| {
+                    fail(format!(
+                        "freq `{freq}` must be a positive number to realize Im(z0) of `{z0}`"
+                    ))
+                })?;
+            Some(if z.im > 0.0 {
+                ('L', spice_num(z.im / w))
+            } else {
+                ('C', spice_num(-1.0 / (w * z.im)))
+            })
+        };
+        let mut lines = Vec::new();
+        let source = drive.is_some() || biased || ac;
+        // The z0 chain runs `a -> b`: source node `<refdes>_int` to `P` behind a source, else
+        // directly `P -> N` (pure termination).
+        let (a, b) = if source {
+            let int = format!("{name}_int");
+            let mut card = format!("{}_src {int} {n} DC {vdc}", prefixed("V", name));
+            if ac {
+                card.push_str(" AC 1");
+            }
+            if let Some((pwr, freq)) = &drive {
+                let (Some(r), Some(dbm)) = (z.re, eval(pwr)) else {
+                    return Err(fail(format!(
+                        "pwr_dbm `{pwr}` and z0 `{z0}` must evaluate to numbers to drive the port"
+                    )));
+                };
+                // Available power of a source with EMF amplitude V: P_av = V^2 / (8 Re z0).
+                let vamp = (8.0 * r * 10f64.powf(dbm / 10.0) * 1e-3).sqrt();
+                write!(card, " SIN({vdc} {} {freq} 0 0 {phase})", spice_num(vamp)).unwrap();
+            }
+            lines.push(card);
+            (int, p.to_owned())
+        } else {
+            (p.to_owned(), n.to_owned())
+        };
+        let r_name = format!("{}_z0", prefixed("R", name));
+        match reactive {
+            None => lines.push(format!("{r_name} {a} {b} {resistance}")),
+            Some((kind, value)) => {
+                let mid = format!("{name}_z0x");
+                lines.push(format!("{r_name} {a} {mid} {resistance}"));
+                lines.push(format!(
+                    "{}_z0 {mid} {b} {value}",
+                    prefixed(&kind.to_string(), name)
+                ));
+            }
+        }
+        Ok((lines.join("\n"), None))
+    }
+
     fn render(
         &self,
         opts: &NetlistOptions,
-        sp: bool,
-        pdk: Option<PdkKind>,
+        ctx: &SheetCtx<'_>,
     ) -> SchemResult<(String, Option<Diagnostic>)> {
         let inst = self.inst;
         let name = &inst.refdes;
@@ -708,7 +1104,7 @@ impl Device<'_> {
             ));
         }
         let mut params = self.params(opts);
-        if pdk == Some(PdkKind::Sky130A)
+        if ctx.pdk == Some(PdkKind::Sky130A)
             && matches!(dialect, RustSpice | Ngspice | Xyce)
             && inst.symbol.starts_with("sky130:")
         {
@@ -754,25 +1150,37 @@ impl Device<'_> {
             return Ok((call(sub) + &assignments(&params), None));
         }
         let id = self.doc.id.as_str();
+        if id == "rf_ems:rf_port" && matches!(dialect, RustSpice | Ngspice | Xyce) {
+            return self.render_rf_port(opts, ctx, &params);
+        }
         let mut diagnostic = None;
-        if dialect != Cdl
-            && (inst.em_block.is_some() || id.starts_with("rf_ems:em_") || id == "rf_ems:snp_nport")
-        {
+        let em_backed =
+            inst.em_block.is_some() || id.starts_with("rf_ems:em_") || id == "rf_ems:snp_nport";
+        // N-port symbols carry the reference as their final pin; every other EM block is
+        // referenced to the sheet ground (`0` only when the sheet has no ground net).
+        let has_ref = self.pins.last().is_some_and(|(pin, _)| pin == "REF");
+        let terminals = if has_ref {
+            pins.clone()
+        } else {
+            format!("{pins} {}", ctx.em_ref)
+        };
+        if dialect != Cdl && em_backed {
             if let Some(model) = opts.em_subckt_names.get(name) {
-                return Ok((call(model), None));
+                // Vector-Fit wrappers always take the reference node as their last pin.
+                let card = if dialect == Spectre {
+                    format!("{name} ({terminals}) {model}")
+                } else {
+                    format!("{} {terminals} {model}", prefixed("X", name))
+                };
+                return Ok((card, None));
             }
-            if let Some(path) = opts
+            let file = opts
                 .em_resolved_files
                 .get(name)
                 .or_else(|| inst.params.get("file"))
-            {
+                .filter(|f| !f.trim().is_empty());
+            if let Some(path) = file {
                 let file = path.replace('"', "\\\"");
-                // N-port symbols already include the reference as their final pin.
-                let terminals = if self.pins.last().is_some_and(|(pin, _)| pin == "REF") {
-                    pins.clone()
-                } else {
-                    format!("{pins} 0")
-                };
                 match dialect {
                     RustSpice => {
                         return Ok((
@@ -796,12 +1204,25 @@ impl Device<'_> {
                 }
             }
             let mut diag = diagnostic.unwrap_or_else(|| {
-                let mut d = Diagnostic::warning(
-                    "RSCHEM_EM_NOMINAL",
-                    format!("{name}: using nominal model without EM data"),
-                );
-                d.severity = Severity::Info;
-                d
+                if id == "rf_ems:snp_nport" && !inst.params.contains_key("model") {
+                    // No Touchstone file, EM result or explicit model: never let the
+                    // placeholder `snp_block` pass silently as a defined subcircuit.
+                    Diagnostic::warning(
+                        "RSCHEM_SNP_UNBOUND",
+                        format!(
+                            "{name}: N-port block has no `file`, EM result or `model`; \
+                             emitted placeholder `{}` is undefined",
+                            params.get("model").map_or("", String::as_str)
+                        ),
+                    )
+                } else {
+                    let mut d = Diagnostic::warning(
+                        "RSCHEM_EM_NOMINAL",
+                        format!("{name}: using nominal model without EM data"),
+                    );
+                    d.severity = Severity::Info;
+                    d
+                }
             });
             diag.refdes = Some(name.clone());
             diagnostic = Some(diag);
@@ -816,14 +1237,32 @@ impl Device<'_> {
                 return Ok((card, diagnostic));
             }
         }
+        if dialect == Cdl
+            && let Some(em) = &inst.em_block
+            && let Some(master) = ctx.em_masters.get(&em_identity(em))
+        {
+            // One LVS master per distinct EM layout cell.
+            params.insert("model".into(), master.clone());
+        }
         let dialect_key = if dialect == Xyce {
             "rustspice"
         } else {
             dialect.as_str()
         };
+        // Variant-qualified templates (`<dialect>@<variant>`, e.g. the IHP HBT `5t` thermal
+        // form) take precedence for instances drawn with that variant.
+        let variant = inst
+            .variant
+            .as_deref()
+            .filter(|v| self.doc.variants.contains_key(*v))
+            .unwrap_or(self.doc.default_variant.as_str());
+        let lookup = |key: &str| {
+            self.doc
+                .netlist_templates
+                .get(&format!("{key}@{variant}"))
+                .or_else(|| self.doc.netlist_templates.get(key))
+        };
         let template = match (id, dialect) {
-            ("rf_ems:rf_port", RustSpice) if sp => "P{num} {P} {N} portnum={num} z0={z0}",
-            ("rf_ems:rf_port", RustSpice | Ngspice | Xyce) => "V{refdes} {P} {N} DC 0 AC 1",
             ("analog_basic:cccs", Spectre) if params.contains_key("probe") => {
                 "{refdes} ({P} {N}) cccs probe={probe} gain={gain}"
             }
@@ -842,13 +1281,10 @@ impl Device<'_> {
             ("analog_basic:idc", _) if params.contains_key("ac_mag") => {
                 "{refdes} {P} {N} DC {dc} AC {ac_mag} {ac_phase}"
             }
-            _ => self
-                .doc
-                .netlist_templates
-                .get(dialect_key)
+            _ => lookup(dialect_key)
                 .or_else(|| {
                     matches!(dialect, Ngspice | Xyce)
-                        .then(|| self.doc.netlist_templates.get("rustspice"))
+                        .then(|| lookup("rustspice"))
                         .flatten()
                 })
                 .ok_or_else(|| SchemError::NotFound {
@@ -1037,6 +1473,27 @@ fn render_analysis(a: &AnalysisRec, dialect: NetlistDialect) -> Option<String> {
                 }
                 line
             }
+        }
+        AnalysisKind::Hb => {
+            let fund = get("fund", "28G");
+            let nharm = get("nharm", "7");
+            let mut line = format!(".hb fund={fund} nharm={nharm}");
+            for k in ["maxorder", "oversample", "maxiter", "reltol"] {
+                if a.config.contains_key(k) {
+                    write!(line, " {k}={}", get(k, "")).unwrap();
+                }
+            }
+            line
+        }
+        AnalysisKind::Pss => {
+            let fund = get("fund", "28G");
+            let mut line = format!(".pss fund={fund}");
+            for k in ["tstab", "maxiter", "reltol", "method"] {
+                if a.config.contains_key(k) {
+                    write!(line, " {k}={}", get(k, "")).unwrap();
+                }
+            }
+            line
         }
         _ => return None,
     };

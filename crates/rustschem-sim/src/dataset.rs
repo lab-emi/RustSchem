@@ -138,7 +138,29 @@ impl SimDataset {
             {
                 Ok(crate::MixedDataset::load_path(path, limits)?.analog)
             }
-            "json" => parse_sp_json_file(path, limits),
+            "json" => {
+                let mut text = String::new();
+                open_file(path, limits)?
+                    .read_to_string(&mut text)
+                    .map_err(|e| SchemError::Io(format!("{}: {e}", path.display())))?;
+                match crate::rf_dataset::peek_json_schema(&text).as_deref() {
+                    Some(crate::rf_dataset::HB_SCHEMA_V1 | crate::rf_dataset::PSS_SCHEMA_V1) => {
+                        Ok(crate::rf_dataset::HbDatasetJson::from_json_str(
+                            &text,
+                            &path.display().to_string(),
+                        )?
+                        .to_sim_dataset())
+                    }
+                    Some(crate::rf_dataset::RF_SWEEP_SCHEMA_V1) => {
+                        Ok(crate::rf_dataset::RfSweepJson::from_json_str(
+                            &text,
+                            &path.display().to_string(),
+                        )?
+                        .to_sim_dataset())
+                    }
+                    _ => parse_sp_json_file(path, limits),
+                }
+            }
             "csv" => {
                 let mut text = String::new();
                 open_file(path, limits)?

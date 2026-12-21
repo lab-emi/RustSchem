@@ -377,6 +377,9 @@ pub struct WorkbenchState {
     /// Native v2 source kept separately from its read-only display projection.
     pub mixed_sheet: Option<rustschem_core::v2::SheetDoc>,
     pub sim_config: String,
+    /// Optional `rusteda flow rf-extract` output directory containing `rf_extracted_freq.sp` /
+    /// `rf_extracted_tran.sp` for the GUI `rf_extracted` view toggle.
+    pub rf_extract_dir: Option<PathBuf>,
     pub flow: FlowStatus,
     pub flow_checked: Option<Instant>,
     pub eco_review: Option<EcoReview>,
@@ -441,6 +444,7 @@ impl WorkbenchState {
             last_dataset: None,
             mixed_sheet: None,
             sim_config: "functional".into(),
+            rf_extract_dir: None,
             flow: Default::default(),
             flow_checked: None,
             eco_review: None,

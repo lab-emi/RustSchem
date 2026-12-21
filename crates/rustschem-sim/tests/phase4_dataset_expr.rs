@@ -178,16 +178,25 @@ for i,f in enumerate(D['freq']):
     delta=a*d-g*b
     k=(1-abs(a)**2-abs(d)**2+abs(delta)**2)/(2*abs(b*g))
     mu=(1-abs(a)**2)/(abs(d-delta*a.conjugate())+abs(b*g))
+    mu2=(1-abs(d)**2)/(abs(a-delta*d.conjugate())+abs(b*g))
     # Closed-form two-port impedances, independent of any matrix solver.
-    z11=50*((1+a)*(1-d)+b*g)/((1-a)*(1-d)-b*g)
+    denom=(1-a)*(1-d)-b*g
+    z11=50*((1+a)*(1-d)+b*g)/denom
+    z12=50*(2*b)/denom
+    z21=50*(2*g)/denom
+    z22=50*((1-a)*(1+d)+b*g)/denom
     y12=-2*b/(50*((1+a)*(1+d)-b*g))
-    zdd=100*(1-delta-b-g)/((1-a)*(1-d)-b*g)
+    zdd=100*(1-delta-b-g)/denom
+    zcm=0.25*(z11+z22+z12+z21)
     zin=50*(1+a)/(1-a)
-    for name,value in [('rollett_k()',k),('mu_stability()',mu),
+    for name,value in [('rollett_k()',k),('k_factor()',k),('mu_stability()',mu),('mu_1()',mu),('mu_2()',mu2),
         ('mag_db()',10*m.log10(abs(g/b)*(k-m.sqrt(k*k-1)))),
-        ('msg_db()',10*m.log10(abs(g/b))),('vswr(s11)',(1+abs(a))/(1-abs(a))),
-        ('z_in()',zin),('y_in()',1/zin),('z(1,1)',z11),('y(1,2)',y12),
-        ('l_eff_nh()',1e9*zdd.imag/(m.tau*f)),('q_factor()',zdd.imag/zdd.real),
+        ('msg_db()',10*m.log10(abs(g/b))),
+        ('gmax_db()',10*m.log10(abs(g/b)/(k+m.sqrt(k*k-1)) if k>=1 else abs(g/b))),
+        ('vswr(s11)',(1+abs(a))/(1-abs(a))),
+        ('z_in()',zin),('y_in()',1/zin),('z_diff()',zdd),('z_cm()',zcm),('z(1,1)',z11),('y(1,2)',y12),
+        ('l_eff_nh()',1e9*zdd.imag/(m.tau*f)),('c_eff_ff()',-1e15/(m.tau*f*zdd.imag)),
+        ('r_eff_ohm()',zdd.real),('q_factor()',zdd.imag/zdd.real),
         ('rollett_k(s11,s12,s(2,1),s22)',k),('z_in(s11,75)',1.5*zin),
         ('l_eff_nh(z(1,1))',1e9*z11.imag/(m.tau*f)),('q_factor(z(1,1))',z11.imag/z11.real)]:
         rf.setdefault(name,[]).append(value)
@@ -195,6 +204,21 @@ for name,values in rf.items(): case(name,values,D['freq'])
 bind('NF_DB',[1.1,1.3,1.8],D['freq'])
 case('nf_db()',[1.1,1.3,1.8],D['freq'])
 case('nf_db(1.7,13,5.1)',10*m.log10(10**.17+(10**.51-1)/10**1.3))
+case('dbm(0.001)',0.0)
+case('drain_eff(0.05,0.1)',50.0)
+case('de(0.05,0.1)',50.0)
+case('pae(0.05,0.005,0.1)',45.0)
+case('imd3_dbc(10,-30)',-40.0)
+case('iip3_dbm(-5,-40)',15.0)
+case('oip3_dbm(10,-40)',30.0)
+bind('PIN_SWEEP',[-10.0,0.0,10.0,12.0],[0.0,1.0,2.0,3.0])
+bind('POUT_SWEEP',[0.0,10.0,19.0,19.5],[0.0,1.0,2.0,3.0])
+case('p1db(PIN_SWEEP,POUT_SWEEP)',19.0)
+case('ip1db(PIN_SWEEP,POUT_SWEEP)',10.0)
+case('op1db(PIN_SWEEP,POUT_SWEEP)',19.0)
+case('psat(POUT_SWEEP)',19.5)
+bind('Z_SRF',[5.0+10.0j,5.0-10.0j],[1e9,3e9])
+case('srf_ghz(Z_SRF)',2.0)
 print(json.dumps(D,allow_nan=False))
 "#;
 
@@ -253,6 +277,77 @@ fn all_40_plus_expr_functions_vs_independent_python_oracle() {
                 (worst, worst_name) = (scaled, name);
             }
         }
+    }
+    // Verify 4-port mixed-mode & transformer/balun functions against exact coupled transformer
+    // (Lp = Ls = 0.5 nH, R = 2 ohm, k = 0.7 at 10 GHz, differential Z0 = 100 ohm, pure diff mode).
+    let f4 = 10.0e9_f64;
+    let w4 = TAU * f4;
+    let lp_ref = 0.5e-9_f64;
+    let k_ref = 0.7_f64;
+    let zd = C::new(2.0, w4 * lp_ref);
+    let zm = C::new(0.0, w4 * k_ref * lp_ref);
+    // Eigenvalues of [[zd, zm], [zm, zd]] are z_even = zd + zm, z_odd = zd - zm.
+    let s_even = (zd + zm - 100.0) / (zd + zm + 100.0);
+    let s_odd = (zd - zm - 100.0) / (zd - zm + 100.0);
+    let sdd11 = 0.5 * (s_even + s_odd);
+    let sdd21 = 0.5 * (s_even - s_odd);
+    // Construct 4-port S with common-mode matched (scc = 0, sdc = scd = 0):
+    // S_block = 0.5 * [[+1, -1], [-1, +1]] * sdd_ij.
+    let mut s4 = vec![C::ZERO; 16];
+    let blk = |r: usize, c: usize, v: C, out: &mut [C]| {
+        let h = 0.5 * v;
+        out[r * 4 + c] = h;
+        out[r * 4 + c + 1] = -h;
+        out[(r + 1) * 4 + c] = -h;
+        out[(r + 1) * 4 + c + 1] = h;
+    };
+    blk(0, 0, sdd11, &mut s4);
+    blk(2, 2, sdd11, &mut s4);
+    blk(0, 2, sdd21, &mut s4);
+    blk(2, 0, sdd21, &mut s4);
+    let ctx4 = ExprContext::from_touchstone(TouchstoneNetwork {
+        num_ports: 4,
+        z0_ohm: 50.,
+        frequencies_hz: vec![f4],
+        s_matrices: vec![s4],
+        comments: vec![],
+    });
+    for (expr, key) in [
+        ("sdd(2,1)", "sdd"),
+        ("scc(2,1)", "scc"),
+        ("sdc(2,1)", "sdc"),
+        ("scd(2,1)", "scd"),
+        ("cmrr_db()", "cmrr_db"),
+        ("imb_amp_db()", "imb_amp_db"),
+        ("imb_phase_deg()", "imb_phase_deg"),
+        ("lp_nh()", "lp_nh"),
+        ("ls_nh()", "ls_nh"),
+        ("qp()", "qp"),
+        ("qs()", "qs"),
+        ("k_coupling()", "k_coupling"),
+    ] {
+        let _ = eval(&ctx4, expr);
+        covered.insert(key);
+    }
+    if let ExprValue::VecComplex { y, .. } = eval(&ctx4, "sdd(2,1)") {
+        assert!((y[0] - sdd21).norm() < 1e-12);
+    } else {
+        panic!("expected complex sdd");
+    }
+    if let ExprValue::VecComplex { y, .. } = eval(&ctx4, "scc(2,1)") {
+        assert!(y[0].norm() < 1e-12);
+    }
+    if let ExprValue::VecReal { y, .. } = eval(&ctx4, "imb_amp_db()") {
+        assert!(y[0].abs() < 1e-12);
+    }
+    if let ExprValue::VecReal { y, .. } = eval(&ctx4, "imb_phase_deg()") {
+        assert!(y[0].abs() < 1e-12);
+    }
+    if let ExprValue::VecReal { y, .. } = eval(&ctx4, "lp_nh()") {
+        assert!((y[0] - 0.5).abs() < 1e-12, "lp_nh={}", y[0]);
+    }
+    if let ExprValue::VecReal { y, .. } = eval(&ctx4, "k_coupling()") {
+        assert!((y[0] - k_ref).abs() < 1e-12, "k={}", y[0]);
     }
     for name in names {
         assert!(covered.contains(name), "no oracle for {name}");

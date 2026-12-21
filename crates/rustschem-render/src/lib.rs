@@ -32,11 +32,13 @@ pub use gpu::{GpuAdapterInfo, GpuBenchStats, GpuContext, GpuRenderer};
 pub use math_text::{MathSpan, MathTextRun, ScriptPos, format_si_display};
 pub use pdf::{render_pdf_bytes, write_pdf_file};
 pub use plot::{
-    BodeMetrics, BridgePlotMarker, BusFormat, ComplexSeries, CursorReadout, DigitalPlotSeries,
-    DualCursorSpec, EyeMetrics, FftMetrics, HistogramMetrics, MixedPrimitive, PlotEnvelopeBin,
-    PlotKind, PlotMipMap, PlotSpec, PlotSummary, RealSeries, SmithPointReadout,
-    compute_bode_metrics, compute_cursor_readout, paint_mixed_scene, render_plot_pdf,
-    render_plot_rgba, render_plot_svg, smith_point_readout, write_plot_file,
+    BodeMetrics, BridgePlotMarker, BusFormat, ComplexSeries, ContourSet, CursorReadout,
+    DigitalPlotSeries, DualCursorSpec, EyeMetrics, FftMetrics, HistogramMetrics, MixedPrimitive,
+    PaSweepMarkers, PlotEnvelopeBin, PlotKind, PlotMipMap, PlotSpec, PlotSummary, RealSeries,
+    RfPlotData, RfPlotSummary, SmithPointReadout, SoaBox, StabilityCircle, StabilityResult,
+    compute_bode_metrics, compute_cursor_readout, compute_stability_circles, paint_mixed_scene,
+    paint_rf_scene, render_plot_pdf, render_plot_rgba, render_plot_svg, smith_point_readout,
+    write_plot_file,
 };
 pub use svg::{render_svg_string, write_svg_file};
 pub use theme::{CrossingStyle, ResolvedStroke, Rgba8, THEME_SCHEMA_V1, ThemePalette};

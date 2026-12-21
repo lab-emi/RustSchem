@@ -2602,6 +2602,7 @@ dependencies = [
  "rustschem-formats",
  "rustschem-layout",
  "rustschem-render",
+ "rustschem-rf-synth",
  "rustschem-sim",
  "rustschem-symbols",
  "serde",
@@ -2664,6 +2665,16 @@ dependencies = [
  "tempfile",
  "toml",
  "wgpu",
+]
+
+[[package]]
+name = "rustschem-rf-synth"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

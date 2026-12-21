@@ -3,11 +3,12 @@
 </p>
 
 <p align="center">
-  <strong>Clean-room, pure-Rust analog/RF &amp; mixed-signal schematic capture for engineers and AI agents. It combines a Paper &amp; Ink publication renderer, connectivity-aware editing, Razavi-style auto-layout, live SystemVerilog RTL &amp; Verilog-A/OSDI import, native RustSpice / RustEMS / <code>rusteda-ams</code> co-simulation, a 7-mode scientific &amp; mixed-signal plotter, direct GDS LVS, and xschem, Qucs-S, SPICE &amp; CDL interoperability.</strong><br>
+  <strong>Clean-room, pure-Rust analog/RF &amp; mixed-signal schematic capture for engineers and AI agents. It combines a Paper &amp; Ink publication renderer, connectivity-aware editing, Razavi-style auto-layout, 78 built-in symbols, live SystemVerilog RTL &amp; Verilog-A/OSDI import, native RustSpice / RustEMS / <code>rusteda-ams</code> co-simulation, a 13-mode scientific, mixed-signal &amp; RF plotter, an RFIC PA &amp; layout-EM flow, direct GDS LVS, and xschem, Qucs-S, SPICE &amp; CDL interoperability.</strong><br>
   Measured on one Apple M6 host: 3.34 ms CLI startup · 10.3 ms 4K PNG on CPU · 1.29 ms P50 frame with 25k devices at 3024×1964 (Metal) · 8.09 ms auto-layout · 112 ms warm RTL sync · 18.6 ms warm OSDI cache · agreement with ngspice-47 to 6.4e-15 on AC<br><br>
   <a href="docs/index.md">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="crates/rustschem-cli/MIXED_SIGNAL.md">Mixed-Signal CLI</a> ·
+  <a href="docs/rfic-pa-flow.md">RFIC PA Flow</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/cli-and-agents.md">CLI &amp; Agents</a> ·
@@ -49,6 +50,13 @@ AI agent that needs a structured, scriptable interface with no GUI.
   content-addressed OpenVAF `.osdi` cache (`18.6 ms` warm hit), maintains coordinate-invariant
   electrical hashes (`elec_rev`), and links `RustSchem`, `RustLayout`, and `RustEDA Studio` over
   bi-directional `rusteda.focus.v1` cross-probing.
+- **RFIC PA & layout-EM flow.** `rustschem match` synthesizes matching networks from S-parameters or
+  load-pull. RustSpice `.hb`/`.pss`/load-pull/SOA results feed five RF plot modes, and an
+  `rf_extracted` view simulates the `rusteda flow rf-extract` output. Four 28 GHz IHP SG13G2
+  flagship PAs are checked against `ngspice-47`, KLayout and AWS Palace; all four flagships run
+  all six stages, through post-EM `rf-opt` and PCell Jacobians (including chained
+  `RustLayout → RustEMS → RustSpice` adjoint optimization on the cascode PA). See the
+  [RFIC PA Flow](docs/rfic-pa-flow.md).
 
 ## Paper & Ink gallery
 
@@ -71,6 +79,21 @@ losslessly recompressed. They are not screenshots.
   <tr>
     <td><em>Bode plot of a real RustSpice AC sweep. The measured −3 dB point is 159,158.778 Hz; the analytic value is 159,154.943 Hz (relative error 2.41e-5).</em></td>
     <td><em>Smith chart of the <code>L_b.s2p</code> file that RustEMS extracted, 1–61 GHz, with Z/Y grids, VSWR circles and Q circles.</em></td>
+  </tr>
+</table>
+
+The 28 GHz PA plots below come from Stage 2 (schematic level) of the flagship scripts in `examples/flagship_pa_*`. Each one is
+a `rustschem plot` of a real RustSpice HB, load-pull or shooting result (see the
+[RFIC PA Flow](docs/rfic-pa-flow.md#4-flagship-28-ghz-pa-summary)).
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/pa_a_load_pull.png" alt="PA-A 28 GHz cascode PA load-pull Smith chart with PAE and Pout contours"><br><em>PA-A cascode: load-pull PAE/Pout contours at −3 dBm (37/37 points converged, 25.11% peak PAE at Γ<sub>opt</sub>).</em></td>
+    <td width="50%"><img src="docs/assets/pa_b_power_sweep.png" alt="PA-B 28 GHz differential neutralized PA power sweep"><br><em>PA-B differential neutralized: Pout/gain, PAE/DE and AM-PM power sweep.</em></td>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/pa_c_load_line.png" alt="PA-C 28 GHz Class-F collector dynamic load line at +4 dBm"><br><em>PA-C Class-F: collector dynamic load line at +4 dBm (<code>V</code> peak 4.363 V).</em></td>
+    <td><img src="docs/assets/pa_d_power_sweep.png" alt="PA-D 28 GHz symmetric Doherty power sweep"><br><em>PA-D Doherty: power sweep (Psat 16.66 dBm, 25.38% peak PAE, 25.31% PAE at 6 dB OBO).</em></td>
   </tr>
 </table>
 

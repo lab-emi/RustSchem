@@ -3,6 +3,7 @@ nav:
   - Architecture: architecture.md
   - CLI & Agents: cli-and-agents.md
   - Simulators: simulators.md
+  - RFIC PA Flow: rfic-pa-flow.md
   - Compatibility: compatibility.md
   - Visual Style: visual-style.md
   - Benchmarks: benchmarks.md

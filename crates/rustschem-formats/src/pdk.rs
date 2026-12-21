@@ -92,9 +92,29 @@ pub struct ResolvedPdkContext {
     pub root_via: Option<String>,
     pub include_lines: Vec<String>,
     pub osdi_paths: Vec<PathBuf>,
+    /// The single PDK install (`<root>/<pdk>`) that supplies every model card and the
+    /// PDK-local compiled OSDI models of this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdk_root: Option<PathBuf>,
+    /// Snapshot id of `pdk_root` in a content-addressed install store (`<pkg>/<hash>/root/..`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdk_snapshot: Option<String>,
+    /// Explicit resolution warnings, e.g. an OSDI model that had to come from a different
+    /// snapshot than the model cards (`RSCHEM_PDK_MIXED_SNAPSHOT`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
-/// Resolve PDK include lines and OSDI paths from environment variables or standard relative locations.
+/// Resolve PDK include lines and OSDI paths from environment variables or standard relative
+/// locations, pinned to one PDK snapshot.
+///
+/// Install roots are searched in priority order (`RUSTEDA_<PDK>_ROOT`, `IHP_PDK_ROOT` for IHP,
+/// `PDK_ROOT`, `./pdks`, `$HOME/pdks`). Among the snapshots of the highest-priority root, the
+/// first (lexicographic) snapshot that ships compiled OSDI models is selected, else the first
+/// snapshot. Model cards and PDK-local OSDI then both come from that snapshot; OSDI models are
+/// searched in `$RUSTEDA_OSDI_DIR`, the workspace `.work/osdi`, and the snapshot's own
+/// `libs.tech/ngspice/osdi`. A model found only in another snapshot is still used, with an
+/// explicit `RSCHEM_PDK_MIXED_SNAPSHOT` warning naming both snapshots.
 #[must_use]
 pub fn resolve_pdk_context(pdk: Option<PdkKind>, corner: ProcessCorner) -> ResolvedPdkContext {
     let mut context = ResolvedPdkContext {
@@ -102,23 +122,151 @@ pub fn resolve_pdk_context(pdk: Option<PdkKind>, corner: ProcessCorner) -> Resol
         corner,
         ..Default::default()
     };
-    let mut pdk_osdi_dirs = Vec::new();
+    let mut selected_osdi = None;
+    let mut fallback_osdi = Vec::new();
     if let Some(kind) = pdk {
         let installs = discover_model_dirs(kind);
-        if let Some((dir, via)) = installs.first() {
+        if let Some(index) = select_install(&installs, kind) {
+            let (dir, via) = &installs[index];
             context.root_via = Some(via.clone());
             context.include_lines = model_lines(dir, kind, corner);
+            context.pdk_root = dir.ancestors().nth(2).map(Path::to_path_buf);
+            context.pdk_snapshot = snapshot_of(dir);
+            if kind == PdkKind::IhpSg13g2 && hbt_subckt_shadows_m(dir) {
+                context.warnings.push(format!(
+                    "RSCHEM_PDK_HBT_SHADOWS_M: selected IHP snapshot `{}` declares a formal or \
+                     `.param` `m=` inside `.subckt npn13G2`, which shadows SPICE instance \
+                     multiplicity `m=N`",
+                    context.pdk_snapshot.as_deref().unwrap_or("<unversioned>"),
+                ));
+            }
+            selected_osdi = Some(dir.join("osdi"));
+            fallback_osdi = installs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, (d, _))| (d.join("osdi"), snapshot_of(d)))
+                .collect();
         }
-        // The selected install supplies the model cards. Compiled OSDI models are
-        // version-agnostic CMC binaries, so any installed copy of the same PDK
-        // (e.g. a second hash under `~/pdks`) may provide a missing one.
-        pdk_osdi_dirs = installs
-            .into_iter()
-            .map(|(dir, _)| dir.join("osdi"))
-            .collect();
     }
-    context.osdi_paths = discover_osdi(pdk_osdi_dirs);
+    let (osdi, warnings) = discover_osdi(
+        selected_osdi,
+        context.pdk_snapshot.as_deref(),
+        &fallback_osdi,
+    );
+    context.osdi_paths = osdi;
+    context.warnings.extend(warnings);
     context
+}
+
+/// The install whose models a run uses: within the highest-priority root, prefer snapshots
+/// without IHP's `+m=1` formal-parameter shadowing on `.subckt npn13G2`, then snapshots carrying
+/// compiled OSDI models, else the first snapshot in deterministic lexicographic order.
+fn select_install(installs: &[(PathBuf, String)], kind: PdkKind) -> Option<usize> {
+    let (_, via) = installs.first()?;
+    installs
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, v))| v == via)
+        .min_by_key(|(idx, (dir, _))| {
+            let shadows_m = kind == PdkKind::IhpSg13g2 && hbt_subckt_shadows_m(dir);
+            (shadows_m, !has_osdi(&dir.join("osdi")), *idx)
+        })
+        .map(|(idx, _)| idx)
+}
+
+/// Returns `true` when `models/sg13g2_hbt_mod.lib` declares a formal or `.param` `m=` inside
+/// `.subckt npn13G2` (which shadows SPICE instance multiplicity `m=N` on `X` cards without
+/// matching `m=1` on inner `Q`/`N` device lines).
+fn hbt_subckt_shadows_m(ngspice_dir: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(ngspice_dir.join("models/sg13g2_hbt_mod.lib")) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut in_subckt = false;
+    let mut in_decl = false;
+    let assigns_m = |line: &str| {
+        let mut iter = line.split_whitespace().peekable();
+        while let Some(tok) = iter.next() {
+            let lower = tok.trim_start_matches('+').to_ascii_lowercase();
+            if lower.starts_with("m=")
+                || (lower == "m" && iter.peek().is_some_and(|n| n.starts_with('=')))
+            {
+                return true;
+            }
+        }
+        false
+    };
+    for raw_line in text.lines() {
+        let stripped = raw_line.trim();
+        if stripped.is_empty() || stripped.starts_with('*') {
+            continue;
+        }
+        if let Some(cont) = stripped.strip_prefix('+') {
+            if in_decl && assigns_m(cont) {
+                return true;
+            }
+            continue;
+        }
+        let mut parts = stripped.split_whitespace();
+        let Some(kw) = parts.next() else {
+            in_decl = false;
+            continue;
+        };
+        if !in_subckt {
+            if kw.eq_ignore_ascii_case(".subckt")
+                && parts
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("npn13g2"))
+            {
+                in_subckt = true;
+                in_decl = true;
+                if assigns_m(stripped) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if kw.eq_ignore_ascii_case(".ends") {
+            break;
+        }
+        if kw.eq_ignore_ascii_case(".param") || kw.eq_ignore_ascii_case(".params") {
+            in_decl = true;
+            if assigns_m(stripped) {
+                return true;
+            }
+        } else {
+            in_decl = false;
+        }
+    }
+    false
+}
+
+fn has_osdi(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("osdi"))
+        })
+}
+
+/// Snapshot id of an install in a content-addressed store: the directory above `root`
+/// (`<pkg>/<snapshot>/root/<pdk>/libs.tech/ngspice`) or below `versions` (ciel/volare).
+fn snapshot_of(dir: &Path) -> Option<String> {
+    dir.ancestors().find_map(|a| {
+        let name = a.file_name()?.to_str()?;
+        let parent = a.parent()?;
+        if parent.file_name().is_some_and(|p| p == "versions") {
+            return Some(name.to_owned());
+        }
+        (name == "root")
+            .then(|| parent.file_name()?.to_str().map(str::to_owned))
+            .flatten()
+    })
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -152,27 +300,50 @@ fn ancestor_dirs(relative: &str) -> Vec<PathBuf> {
 
 /// OpenVAF compact models used by the supported PDK model cards: PSP103 (IHP MOS),
 /// VBIC 1.3 4-/5-terminal (IHP `npn13G2` uses the 5-terminal self-heating `c b e s t` form),
-/// BSIM4, and R3-CMC (IHP `rhigh` / `rppd` / `rsil` three-terminal resistors).
-const OSDI_FILES: [&str; 6] = [
+/// BSIM4, R3-CMC (IHP `rhigh` / `rppd` / `rsil` three-terminal resistors), and MOSVAR
+/// (IHP `sg13_hv_svaricap` accumulation varactor).
+const OSDI_FILES: [&str; 7] = [
     "psp103.osdi",
     "psp103_nqs.osdi",
     "vbic_1p3.osdi",
     "vbic_1p3_5t.osdi",
     "bsim4.osdi",
     "r3_cmc.osdi",
+    "mosvar.osdi",
 ];
 
-fn discover_osdi(pdk_osdi_dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+fn discover_osdi(
+    selected: Option<PathBuf>,
+    snapshot: Option<&str>,
+    fallback: &[(PathBuf, Option<String>)],
+) -> (Vec<PathBuf>, Vec<String>) {
     let dirs: Vec<_> = env_path("RUSTEDA_OSDI_DIR")
         .into_iter()
         .chain(ancestor_dirs(".work/osdi"))
         // Open-PDK installs that ran `make` keep compiled models in `libs.tech/ngspice/osdi`.
-        .chain(pdk_osdi_dirs.into_iter().filter(|d| d.is_dir()))
+        .chain(selected.into_iter().filter(|d| d.is_dir()))
         .collect();
-    OSDI_FILES
-        .into_iter()
-        .filter_map(|file| dirs.iter().map(|d| d.join(file)).find(|p| p.is_file()))
-        .collect()
+    let mut paths = Vec::new();
+    let mut warnings = Vec::new();
+    for file in OSDI_FILES {
+        if let Some(p) = dirs.iter().map(|d| d.join(file)).find(|p| p.is_file()) {
+            paths.push(p);
+        } else if let Some((p, other)) = fallback
+            .iter()
+            .map(|(d, snap)| (d.join(file), snap))
+            .find(|(p, _)| p.is_file())
+        {
+            warnings.push(format!(
+                "RSCHEM_PDK_MIXED_SNAPSHOT: {file} is not in the selected PDK snapshot `{}` or \
+                 a workspace OSDI directory; using {} from snapshot `{}`",
+                snapshot.unwrap_or("<unversioned>"),
+                p.display(),
+                other.as_deref().unwrap_or("<unversioned>"),
+            ));
+            paths.push(p);
+        }
+    }
+    (paths, warnings)
 }
 
 fn children(dir: &Path) -> Vec<PathBuf> {
@@ -189,13 +360,15 @@ fn children(dir: &Path) -> Vec<PathBuf> {
 
 /// Every installed copy of `kind`'s `libs.tech/ngspice` directory, in priority order.
 fn discover_model_dirs(kind: PdkKind) -> Vec<(PathBuf, String)> {
-    let (key, prefix) = match kind {
-        PdkKind::IhpSg13g2 => ("RUSTEDA_IHP_PDK_ROOT", "ihp"),
-        PdkKind::Sky130A => ("RUSTEDA_SKY130_ROOT", "sky130"),
-        PdkKind::Gf180mcuD => ("RUSTEDA_GF180_ROOT", "gf180"),
+    let (keys, prefix): (&[&str], _) = match kind {
+        PdkKind::IhpSg13g2 => (&["RUSTEDA_IHP_PDK_ROOT", "IHP_PDK_ROOT"], "ihp"),
+        PdkKind::Sky130A => (&["RUSTEDA_SKY130_ROOT"], "sky130"),
+        PdkKind::Gf180mcuD => (&["RUSTEDA_GF180_ROOT"], "gf180"),
     };
-    let roots = [key, "PDK_ROOT"]
-        .into_iter()
+    let roots = keys
+        .iter()
+        .copied()
+        .chain(["PDK_ROOT"])
         .filter_map(|k| env_path(k).map(|p| (p, k)))
         .chain(env::current_dir().ok().map(|p| (p.join("pdks"), "pdks")))
         .chain(env_path("HOME").map(|p| (p.join("pdks"), "$HOME/pdks")));

@@ -5,6 +5,7 @@ members = [
     "crates/rustschem-layout",
     "crates/rustschem-formats",
     "crates/rustschem-sim",
+    "crates/rustschem-rf-synth",
     "crates/rustschem-render",
     "crates/rustschem-app",
     "crates/rustschem-cli",
@@ -28,6 +29,7 @@ rustschem-symbols = { path = "crates/rustschem-symbols" }
 rustschem-layout = { path = "crates/rustschem-layout" }
 rustschem-formats = { path = "crates/rustschem-formats" }
 rustschem-sim = { path = "crates/rustschem-sim" }
+rustschem-rf-synth = { path = "crates/rustschem-rf-synth" }
 rustschem-render = { path = "crates/rustschem-render" }
 rustschem-app = { path = "crates/rustschem-app" }
 rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "ed184675a2e07c61957e2b392c5c937ff0581de7", features = ["metal"] }

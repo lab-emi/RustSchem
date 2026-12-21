@@ -38,7 +38,7 @@ use rustschem_core::{
 };
 
 pub use loader::{ExternalPack, PackManifest, read_external_pack};
-pub use rf_ems::build_snp_nport;
+pub use rf_ems::{build_em_nport, build_snp_nport};
 
 /// Netlist dialects provided by every netlistable built-in symbol.
 pub const NETLIST_DIALECTS: [&str; 4] = ["cdl", "ngspice", "rustspice", "spectre"];
@@ -147,14 +147,20 @@ impl SymbolLibrary {
                 return Some(build_subsheet_symbol(sub_name, sub));
             }
         }
-        if inst.symbol == "rf_ems:snp_nport" {
+        if matches!(inst.symbol.as_str(), "rf_ems:snp_nport" | "rf_ems:em_nport") {
+            let inferred = inst.params.get("file").and_then(|f| infer_snp_ports(f));
             let n_ports = inst
                 .params
                 .get("ports")
                 .and_then(|s| s.trim().parse::<usize>().ok())
+                .or(inferred)
                 .unwrap_or(2)
                 .clamp(1, 32);
-            return Some(build_snp_nport(n_ports));
+            return Some(if inst.symbol == "rf_ems:em_nport" {
+                build_em_nport(n_ports)
+            } else {
+                build_snp_nport(n_ports)
+            });
         }
         self.symbols.get(&inst.symbol).cloned()
     }
@@ -237,7 +243,7 @@ impl SymbolLibrary {
         for doc in &pack.symbols {
             if self.symbols.contains_key(&doc.id)
                 || doc.id.starts_with("sheet:")
-                || doc.id == "rf_ems:snp_nport"
+                || matches!(doc.id.as_str(), "rf_ems:snp_nport" | "rf_ems:em_nport")
             {
                 return Err(SchemError::InvalidOp(format!(
                     "external symbol `{}` collides with a registered or reserved id",
@@ -430,4 +436,15 @@ pub fn build_subsheet_symbol(name: &str, sub: &SchematicDb) -> SymbolDoc {
             .collect(),
         attribution: None,
     }
+}
+
+/// Infer Touchstone port count from a filename extension like `.s4p` or `.s16p`.
+fn infer_snp_ports(path: &str) -> Option<usize> {
+    let ext = Path::new(path.trim()).extension()?.to_str()?;
+    let lower = ext.to_ascii_lowercase();
+    let mid = lower.strip_prefix('s')?.strip_suffix('p')?;
+    if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    mid.parse::<usize>().ok().filter(|&n| (1..=32).contains(&n))
 }

@@ -319,6 +319,53 @@ impl SymbolBuilder {
         self
     }
 
+    /// Add an extra pin present only in `variant` (after every base pin has been added, so its
+    /// `netlist_order` follows the base pins).
+    pub(crate) fn variant_pin(
+        mut self,
+        variant: &str,
+        name: &str,
+        gx: i64,
+        gy: i64,
+        direction: PinDirection,
+    ) -> Self {
+        let Some(var) = self.doc.variants.get_mut(variant) else {
+            return self;
+        };
+        let netlist_order =
+            u16::try_from(self.doc.pins.len() + var.extra_pins.len()).unwrap_or(u16::MAX);
+        var.extra_pins.push(SymbolPinDef {
+            name: name.to_owned(),
+            pos: PointI64::new(gx * GRID_STEP_MGU, gy * GRID_STEP_MGU),
+            direction,
+            netlist_order,
+            optional_bulk: false,
+        });
+        self
+    }
+
+    /// Set variant-qualified templates (`<dialect>@<variant>`), which the netlister prefers over
+    /// the plain dialect template for instances drawn with that variant.
+    pub(crate) fn variant_netlist(
+        mut self,
+        variant: &str,
+        spice: &str,
+        spectre: &str,
+        cdl: &str,
+    ) -> Self {
+        for (dialect, tpl) in [
+            ("rustspice", spice),
+            ("ngspice", spice),
+            ("spectre", spectre),
+            ("cdl", cdl),
+        ] {
+            self.doc
+                .netlist_templates
+                .insert(format!("{dialect}@{variant}"), tpl.to_owned());
+        }
+        self
+    }
+
     pub(crate) fn build(self) -> SymbolDoc {
         self.doc
     }

@@ -549,13 +549,25 @@ fn em_netlist_touchstone_and_vector_fit_and_pdk_context() {
     let id = db.find_instance("M2").unwrap();
     db.instances.get_mut(id).unwrap().lvs_ignore = true;
     let tran = generate_netlist(&db, &lib, &opts).unwrap().text;
+    // Phase 0 B6: the vector-fit wrapper's reference pin is bound explicitly to the sheet
+    // ground (`0` here) instead of being hardcoded inside the wrapper.
     assert!(
-        tran.contains("XL_d vdd nd fit_L_d")
-            && tran.contains("XL_s ns vss fit_L_s")
-            && tran.contains("XL_g ngi g1 fit_L_g")
+        tran.contains("XL_d vdd nd 0 fit_L_d")
+            && tran.contains("XL_s ns vss 0 fit_L_s")
+            && tran.contains("XL_g ngi g1 0 fit_L_g"),
+        "{tran}"
     );
     assert!(tran.contains(".include \"models/fits.sp\"") && tran.contains(".tran 0.2p 500p"));
-    assert!(tran.contains("VP1 rfin vss DC 0 AC 1"));
+    // Phase 0 B4: in a transient deck an rf_port is a Thevenin source, not the former
+    // `VP1 rfin vss DC 0 AC 1` dead short. P1 is driven (-30 dBm at 28 GHz into 50 ohm).
+    for line in [
+        "VP1_src P1_int vss DC 0 SIN(0 0.02 28G 0 0 0)",
+        "RP1_z0 P1_int rfin 50",
+        "RP2_z0 rfout vss 50",
+    ] {
+        assert!(tran.contains(line), "missing {line} in {tran}");
+    }
+    assert!(!tran.contains("VP1 rfin") && !tran.contains("portnum"));
     assert!(!tran.contains("XM1 ") && tran.contains("XM2 ") && !tran.contains("file="));
     opts.dialect = Cdl;
     let cdl = generate_netlist(&db, &lib, &opts).unwrap().text;
@@ -700,6 +712,7 @@ fn discovery_prefers_configured_roots_and_sorted_versions() {
         .current_dir(root)
         .env("HOME", root)
         .env_remove("RUSTEDA_IHP_PDK_ROOT")
+        .env_remove("IHP_PDK_ROOT")
         .env_remove("RUSTEDA_SKY130_ROOT")
         .env_remove("RUSTEDA_GF180_ROOT")
         .env_remove("PDK_ROOT");

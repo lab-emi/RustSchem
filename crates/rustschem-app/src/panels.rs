@@ -1641,13 +1641,38 @@ fn draw_toolbar(ui: &mut Ui, state: &mut WorkbenchState, bridge: &mut ViewportBr
         let running =
             state.tuner.status == TunerStatus::Running || state.jobs.is_running(JobKind::Ams);
         let mixed = state.mixed_sheet.is_some();
+        let has_rf_view = state.rf_extract_dir.is_some()
+            || em_block_count(&state.db) > 0
+            || state.sim_config == "rf_extracted";
         if mixed {
             egui::ComboBox::from_id_salt("sim-config")
                 .selected_text(&state.sim_config)
                 .show_ui(ui, |ui| {
-                    for name in ["functional", "transistor", "timed", "extracted"] {
+                    for name in [
+                        "functional",
+                        "transistor",
+                        "timed",
+                        "extracted",
+                        "rf_extracted",
+                    ] {
                         ui.selectable_value(&mut state.sim_config, name.into(), name);
                     }
+                });
+        } else if has_rf_view {
+            let label = if state.sim_config == "rf_extracted" {
+                "rf_extracted"
+            } else {
+                "schematic"
+            };
+            egui::ComboBox::from_id_salt("rf-sim-view")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut state.sim_config, "functional".into(), "schematic");
+                    ui.selectable_value(
+                        &mut state.sim_config,
+                        "rf_extracted".into(),
+                        "rf_extracted",
+                    );
                 });
         }
         if ui
@@ -2214,6 +2239,61 @@ fn fit_view(state: &mut WorkbenchState, bridge: &mut ViewportBridge) {
 }
 
 fn run_sim(state: &mut WorkbenchState, bridge: &ViewportBridge) {
+    if state.sim_config == "rf_extracted" {
+        let Some(dir) = state.rf_extract_dir.clone() else {
+            state.status_banner =
+                "RF Extracted view: run `rusteda flow rf-extract` or pass `--rf-extract-dir` first"
+                    .to_owned();
+            log(state, "[sim] rf_extracted selected without rf_extract_dir");
+            return;
+        };
+        let deck = [
+            dir.join("rf_extracted_freq.sp"),
+            dir.join("rf_extracted_tran.sp"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file());
+        let Some(deck_path) = deck else {
+            state.status_banner = format!(
+                "RF Extracted view: no rf_extracted_*.sp found in {}",
+                dir.display()
+            );
+            return;
+        };
+        let work_dir = cross_probe_dir(state, "rf-extracted");
+        let path = state
+            .current_file
+            .clone()
+            .unwrap_or_else(|| deck_path.clone());
+        let revision = state.db.revision_sha256().unwrap_or_default();
+        let corner = state.tuner.corner;
+        let include_pdk_libs = state.db.pdk.is_some();
+        state.status_banner =
+            match state
+                .jobs
+                .spawn(JobKind::Ams, bridge.wakeup.clone(), move || {
+                    let result = rustschem_sim::RustSpiceAdapter::discover()
+                        .and_then(|adapter| {
+                            let opts = rustschem_sim::RustSpiceRunOptions {
+                                corner,
+                                include_pdk_libs,
+                                ..Default::default()
+                            };
+                            adapter.run_deck(&deck_path, &work_dir, &opts, None)
+                        })
+                        .map(|res| Box::new(res.dataset))
+                        .map_err(|e| e.to_string());
+                    JobOutcome::Ams {
+                        path,
+                        revision,
+                        result,
+                    }
+                }) {
+                Ok(()) => "Running RustSpice (rf_extracted)…".into(),
+                Err(e) => e,
+            };
+        return;
+    }
     if let Some(sheet) = &state.mixed_sheet {
         let Some(path) = state.current_file.clone() else {
             return;

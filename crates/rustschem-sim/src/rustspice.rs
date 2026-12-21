@@ -113,6 +113,39 @@ pub struct NPortSAdjointJson {
     pub ds_dy: Vec<Vec<(f64, f64)>>,
 }
 
+/// Per-EM-block real-coordinate sensitivity `[∂Φ/∂Re Y, ∂Φ/∂Im Y]` in `metric_adjoints`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpMetricEmAdjointJson {
+    pub name: String,
+    pub block_ports: usize,
+    pub d_phi_dy: Vec<(f64, f64)>,
+}
+
+/// Scalar `.sp` metric sensitivity from `rustspice run --sp-adjoint --sp-json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpMetricAdjointEntryJson {
+    pub value: f64,
+    #[serde(default)]
+    pub d_phi_dp: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub d_phi_dy: Vec<SpMetricEmAdjointJson>,
+}
+
+/// One frequency row of `SpAnalysisJson::metric_adjoints`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpMetricAdjointFreqJson {
+    pub freq_hz: f64,
+    #[serde(default)]
+    pub metrics: BTreeMap<String, SpMetricAdjointEntryJson>,
+}
+
+/// `metric_adjoints` block emitted by `rustspice run --sp-adjoint --sp-json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpMetricAdjointsJson {
+    #[serde(default)]
+    pub frequencies: Vec<SpMetricAdjointFreqJson>,
+}
+
 /// Parsed JSON output of `rustspice run --sp-json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpAnalysisJson {
@@ -136,6 +169,8 @@ pub struct SpAnalysisJson {
     pub gamma_opt: Vec<(f64, f64)>,
     #[serde(default)]
     pub em_adjoints: Vec<Vec<NPortSAdjointJson>>,
+    #[serde(default)]
+    pub metric_adjoints: Option<SpMetricAdjointsJson>,
 }
 
 /// Single DC adjoint gradient entry parsed from `rustspice adjoint --format json`.
@@ -153,10 +188,17 @@ pub struct RustSpiceRunOptions {
     pub threads: usize,
     pub osdi_paths: Vec<PathBuf>,
     pub sp_adjoint: bool,
+    pub hb_adjoint: bool,
+    pub hb_adjoint_metrics: Vec<String>,
+    pub hb_adjoint_peaks: Vec<String>,
+    pub adjoint_params: Vec<String>,
+    pub hb_gmres_threshold: Option<usize>,
     pub corner: ProcessCorner,
     pub pdk_override: Option<PdkKind>,
     pub include_pdk_libs: bool,
     pub timeout_secs: u64,
+    pub soa_pdk: Option<String>,
+    pub strict_soa: bool,
 }
 
 impl Default for RustSpiceRunOptions {
@@ -166,10 +208,17 @@ impl Default for RustSpiceRunOptions {
             threads: 0,
             osdi_paths: Vec::new(),
             sp_adjoint: false,
+            hb_adjoint: false,
+            hb_adjoint_metrics: Vec::new(),
+            hb_adjoint_peaks: Vec::new(),
+            adjoint_params: Vec::new(),
+            hb_gmres_threshold: None,
             corner: ProcessCorner::Tt,
             pdk_override: None,
             include_pdk_libs: false,
             timeout_secs: 120,
+            soa_pdk: None,
+            strict_soa: false,
         }
     }
 }
@@ -180,6 +229,11 @@ pub struct RustSpiceRunResult {
     pub netlist_path: PathBuf,
     pub raw_path: Option<PathBuf>,
     pub sp_json_path: Option<PathBuf>,
+    pub hb_json_path: Option<PathBuf>,
+    pub hb_adjoint_json_path: Option<PathBuf>,
+    pub hb_adjoint: Option<serde_json::Value>,
+    pub pss_json_path: Option<PathBuf>,
+    pub sweep_json_path: Option<PathBuf>,
     pub dataset: SimDataset,
     pub sp: Option<SpAnalysisJson>,
     pub op_nodes: BTreeMap<String, f64>,
@@ -591,8 +645,27 @@ impl RustSpiceAdapter {
         let raw_path = work_dir.join(format!("{stem}.raw"));
         let sp_json_path =
             deck_has_card(&deck_text, ".sp").then(|| work_dir.join(format!("{stem}.sp.json")));
+        let has_sweep = deck_has_card(&deck_text, ".loadpull")
+            || deck_has_card(&deck_text, ".sourcepull")
+            || deck_has_card(&deck_text, ".step");
+        let hb_json_path = (!has_sweep && deck_has_card(&deck_text, ".hb"))
+            .then(|| work_dir.join(format!("{stem}.hb.json")));
+        let hb_adjoint_json_path = (opts.hb_adjoint && deck_has_card(&deck_text, ".hb"))
+            .then(|| work_dir.join(format!("{stem}.hb_adjoint.json")));
+        let pss_json_path = (!has_sweep && deck_has_card(&deck_text, ".pss"))
+            .then(|| work_dir.join(format!("{stem}.pss.json")));
+        let sweep_json_path = has_sweep.then(|| work_dir.join(format!("{stem}.sweep.json")));
         let _ = fs::remove_file(&raw_path);
-        if let Some(p) = &sp_json_path {
+        for p in [
+            &sp_json_path,
+            &hb_json_path,
+            &hb_adjoint_json_path,
+            &pss_json_path,
+            &sweep_json_path,
+        ]
+        .into_iter()
+        .flatten()
+        {
             let _ = fs::remove_file(p);
         }
         let mut cmd = Command::new(&self.executable);
@@ -602,6 +675,39 @@ impl RustSpiceAdapter {
             if opts.sp_adjoint {
                 cmd.arg("--sp-adjoint");
             }
+        }
+        if let Some(p) = &hb_json_path {
+            cmd.arg("--hb-json").arg(p);
+        }
+        if let Some(p) = &hb_adjoint_json_path {
+            cmd.arg("--hb-adjoint-json").arg(p);
+            if !opts.hb_adjoint_metrics.is_empty() {
+                cmd.arg("--hb-adjoint-metrics")
+                    .arg(opts.hb_adjoint_metrics.join(","));
+            }
+            if !opts.hb_adjoint_peaks.is_empty() {
+                cmd.arg("--hb-adjoint-peak")
+                    .arg(opts.hb_adjoint_peaks.join(","));
+            }
+        }
+        if !opts.adjoint_params.is_empty() {
+            cmd.arg("--adjoint-params")
+                .arg(opts.adjoint_params.join(","));
+        }
+        if let Some(th) = opts.hb_gmres_threshold {
+            cmd.arg("--hb-gmres-threshold").arg(th.to_string());
+        }
+        if let Some(p) = &pss_json_path {
+            cmd.arg("--pss-json").arg(p);
+        }
+        if let Some(p) = &sweep_json_path {
+            cmd.arg("--sweep-json").arg(p);
+        }
+        if let Some(pdk) = &opts.soa_pdk {
+            cmd.arg("--soa-pdk").arg(pdk);
+        }
+        if opts.strict_soa {
+            cmd.arg("--strict-soa");
         }
         for osdi in &opts.osdi_paths {
             cmd.arg("--osdi").arg(osdi);
@@ -636,11 +742,55 @@ impl RustSpiceAdapter {
                 .plots
                 .push(crate::dataset::sp_json_to_plot(analysis));
         }
+        let hb_json_path = hb_json_path.filter(|p| p.is_file());
+        let hb_adjoint_json_path = hb_adjoint_json_path.filter(|p| p.is_file());
+        let hb_adjoint = hb_adjoint_json_path
+            .as_deref()
+            .map(|p| {
+                fs::read_to_string(p)
+                    .map_err(|e| SchemError::Io(format!("{}: {e}", p.display())))
+                    .and_then(|s| {
+                        serde_json::from_str::<serde_json::Value>(&s)
+                            .map_err(|e| SchemError::SimFailed(format!("invalid hb-adjoint: {e}")))
+                    })
+            })
+            .transpose()?;
+        let pss_json_path = pss_json_path.filter(|p| p.is_file());
+        let sweep_json_path = sweep_json_path.filter(|p| p.is_file());
+        if let Some(p) = &hb_json_path
+            && let Ok(hb) = crate::rf_dataset::HbDatasetJson::load_path(p, &limits)
+        {
+            dataset
+                .metadata
+                .insert("hb_json".into(), p.display().to_string());
+            dataset.plots.extend(hb.to_sim_dataset().plots);
+        }
+        if let Some(p) = &pss_json_path
+            && let Ok(pss) = crate::rf_dataset::HbDatasetJson::load_path(p, &limits)
+        {
+            dataset
+                .metadata
+                .insert("pss_json".into(), p.display().to_string());
+            dataset.plots.extend(pss.to_sim_dataset().plots);
+        }
+        if let Some(p) = &sweep_json_path
+            && let Ok(sw) = crate::rf_dataset::RfSweepJson::load_path(p, &limits)
+        {
+            dataset
+                .metadata
+                .insert("sweep_json".into(), p.display().to_string());
+            dataset.plots.extend(sw.to_sim_dataset().plots);
+        }
         let op_nodes = extract_op_nodes(&dataset);
         Ok(RustSpiceRunResult {
             netlist_path: deck_path.to_path_buf(),
             raw_path,
             sp_json_path: sp_json_path.filter(|p| p.is_file()),
+            hb_json_path,
+            hb_adjoint_json_path,
+            hb_adjoint,
+            pss_json_path,
+            sweep_json_path,
             dataset,
             sp,
             op_nodes,

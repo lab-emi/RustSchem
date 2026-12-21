@@ -11,9 +11,10 @@ use crate::analog_basic::{
     MOS_BBOX, Mos, TWO_TERM_BBOX, bjt_art, cap_mim_art, ind_art, mos_4t_variant_set, mos_pins,
     res_iec_art, res_us_art,
 };
-use crate::art::{BADGE_PT, SymbolBuilder, line, polyline, text};
+use crate::art::{BADGE_PT, SymbolBuilder, arrow, line, polyline, rect, text};
 
 use PinDirection::{Input, Passive};
+use StrokeRole::{ChannelHeavy, Device};
 
 const IHP: &str = "ihp-sg13g2";
 const SKY130: &str = "sky130A";
@@ -185,7 +186,7 @@ fn ihp() -> Vec<SymbolDoc> {
     let ind = |name: &str, display: &str, center_tap: bool| {
         let mut art = ind_art();
         if center_tap {
-            art.push(line((0, 0), (-100, 0), StrokeRole::Device));
+            art.push(line((0, 0), (-100, 0), Device));
         }
         let mut b = pdk_two_term(
             &format!("ihp:{name}"),
@@ -205,22 +206,129 @@ fn ihp() -> Vec<SymbolDoc> {
         let pins = if center_tap { "P N CT" } else { "P N" };
         sized_netlist(b, pins, name, "w={w} s={s} d={d} nr_r={nr_r}").build()
     };
-    // IHP `sg13g2_hbt_mod.lib`: `.subckt npn13G2 c b e bn` (4 terminals, substrate `bn`).
-    // Scale the device with `Nx` (emitter count); `m` is a plain subcircuit parameter there.
-    let mut hbt_art = bjt_art(true);
-    hbt_art.push(polyline(
-        &[(-100, -200), (-100, -130), (-40, -130)],
-        StrokeRole::Auxiliary,
-    ));
-    let npn = SymbolBuilder::new("ihp:npn13G2", "pdk/ihp-sg13g2", "SiGe HBT npn13G2", "Q")
-        .pdk(IHP)
-        .variant("default", MOS_BBOX, hbt_art)
-        .pin("C", 1, 2, Passive)
-        .pin("B", -2, 0, Input)
-        .pin("E", 1, -2, Passive)
-        .bulk_pin("BN", -1, -2)
-        .param("Nx", "1", None, "Number of emitters (device scaling)")
-        .param("m", "1", None, "Parallel multiplier");
+    // IHP `sg13g2_hbt_mod.lib`: `.subckt npn13G2 c b e bn`, `npn13G2l` / `npn13G2v` (same
+    // terminals) and the self-heating `<model>_5t c b e bn t` forms. Devices scale with `Nx`
+    // (emitter count); `m` is the instance multiplier. `npn13G2l` / `npn13G2v` also scale with
+    // the emitter length `le` (the `npn13G2` card has a fixed emitter, so `le`/`we` are not
+    // emitted for it). CDL keeps the 3-terminal `C B E` form that RustRCX extracts and RustLVS
+    // compares (the substrate `bn` and thermal `t` nodes have no layout terminal).
+    let hbt = |model: &str, display: &str, sized: bool| {
+        let mut art = bjt_art(true);
+        art.push(polyline(
+            &[(-100, -200), (-100, -130), (-40, -130)],
+            StrokeRole::Auxiliary,
+        ));
+        let mut art_5t = art.clone();
+        art_5t.push(line((130, 0), (200, 0), StrokeRole::Auxiliary));
+        art_5t.push(text((160, 35), "T", BADGE_PT, StrokeRole::TextParam));
+        let mut b = SymbolBuilder::new(&format!("ihp:{model}"), "pdk/ihp-sg13g2", display, "Q")
+            .pdk(IHP)
+            .variant("default", MOS_BBOX, art)
+            .variant("5t", MOS_BBOX, art_5t)
+            .pin("C", 1, 2, Passive)
+            .pin("B", -2, 0, Input)
+            .pin("E", 1, -2, Passive)
+            .bulk_pin("BN", -1, -2)
+            .variant_pin("5t", "DT", 2, 0, Passive)
+            .param("Nx", "1", None, "Number of emitters (device scaling)");
+        let extra = if sized {
+            b = b.param("le", "2.5u", Some("m"), "Emitter length").param(
+                "we",
+                "0.12u",
+                Some("m"),
+                "Emitter width (fixed by the technology)",
+            );
+            "Nx={Nx} le={le} we={we} m={m}"
+        } else {
+            "Nx={Nx} m={m}"
+        };
+        let b = b.param("m", "1", None, "Parallel multiplier");
+        sized_netlist_cdl(b, "C B E BN", "C B E", model, extra)
+            .variant_netlist(
+                "5t",
+                &format!("X{{refdes}} {{C}} {{B}} {{E}} {{BN}} {{DT}} {model}_5t {extra}"),
+                &format!("{{refdes}} ({{C}} {{B}} {{E}} {{BN}} {{DT}}) {model}_5t {extra}"),
+                &format!("X{{refdes}} {{C}} {{B}} {{E}} {model} {extra}"),
+            )
+            .build()
+    };
+    // IHP `sg13g2_svaricaphv_mod.lib`: `.subckt sg13_hv_svaricap G1 W G2 bn` — two MOS
+    // accumulation varactors (gates `G1`, `G2`) sharing the N-well terminal `W`.
+    let mut var_art = vec![
+        line((0, 200), (0, 116), Device),
+        line((-80, 116), (80, 116), ChannelHeavy),
+        line((-80, 84), (80, 84), ChannelHeavy),
+        line((0, 84), (0, -84), Device),
+        line((-80, -84), (80, -84), ChannelHeavy),
+        line((-80, -116), (80, -116), ChannelHeavy),
+        line((0, -116), (0, -200), Device),
+        line((0, 0), (-100, 0), Device),
+        line((60, 0), (100, 0), StrokeRole::Auxiliary),
+        line((-70, 40), (60, 160), StrokeRole::Auxiliary),
+        line((-70, -160), (60, -40), StrokeRole::Auxiliary),
+    ];
+    var_art.extend([
+        arrow((-70, 40), (70, 169), 28, 12, StrokeRole::Auxiliary),
+        arrow((-70, -160), (70, -31), 28, 12, StrokeRole::Auxiliary),
+    ]);
+    let svaricap = SymbolBuilder::new(
+        "ihp:svaricap",
+        "pdk/ihp-sg13g2",
+        "IHP SG13G2 HV MOS accumulation varactor (sg13_hv_svaricap)",
+        "C",
+    )
+    .pdk(IHP)
+    .variant("default", TWO_TERM_BBOX, var_art)
+    .pin("G1", 0, 2, Passive)
+    .pin("W", -1, 0, Passive)
+    .pin("G2", 0, -2, Passive)
+    .bulk_pin("BN", 1, 0)
+    .param("w", "3u", Some("m"), "Varactor gate width")
+    .param("l", "0.6u", Some("m"), "Varactor gate length")
+    .param("Nx", "1", None, "Number of gate fingers")
+    .param("m", "1", None, "Parallel multiplier");
+    let svaricap = sized_netlist_cdl(
+        svaricap,
+        "G1 W G2 BN",
+        "G1 W G2",
+        "sg13_hv_svaricap",
+        "w={w} l={l} Nx={Nx} m={m}",
+    )
+    .build();
+    // IHP `sg13g2_bondpad.lib`: `.subckt bondpad PAD` (`size`, `shape`, `padtype`). The PDK card
+    // is a single-terminal placeholder, so `SUB` is drawn for substrate return but not netlisted.
+    let mut pad_art = vec![
+        rect((-80, -40), (80, 120), false, Device),
+        rect((-55, -15), (55, 95), false, StrokeRole::Auxiliary),
+        line((0, 200), (0, 120), Device),
+        line((0, -40), (0, -200), StrokeRole::Auxiliary),
+    ];
+    pad_art.push(text((0, 40), "PAD", BADGE_PT, StrokeRole::TextParam));
+    let bondpad = SymbolBuilder::new(
+        "ihp:bondpad",
+        "pdk/ihp-sg13g2",
+        "IHP SG13G2 RF bondpad",
+        "X",
+    )
+    .pdk(IHP)
+    .variant("default", TWO_TERM_BBOX, pad_art)
+    .pin("PAD", 0, 2, Passive)
+    .bulk_pin("SUB", 0, -2)
+    .param("size", "80u", Some("m"), "Pad edge length")
+    .param(
+        "shape",
+        "0",
+        None,
+        "Pad shape (0 square, 1 octagon, 2 circle)",
+    )
+    .param("pad_type", "0", None, "Pad type (PDK `padtype`)");
+    let bondpad = sized_netlist(
+        bondpad,
+        "PAD",
+        "bondpad",
+        "size={size} shape={shape} padtype={pad_type}",
+    )
+    .build();
     vec![
         mos(
             "sg13_lv_nmos",
@@ -254,7 +362,11 @@ fn ihp() -> Vec<SymbolDoc> {
             "0.4u",
             true,
         ),
-        sized_netlist_cdl(npn, "C B E BN", "C B E", "npn13G2", "Nx={Nx} m={m}").build(),
+        hbt("npn13G2", "SiGe HBT npn13G2", false),
+        hbt("npn13G2l", "SiGe HBT npn13G2l (medium BV)", true),
+        hbt("npn13G2v", "SiGe HBT npn13G2v (high BV)", true),
+        svaricap,
+        bondpad,
         res(
             "rhigh",
             "IHP SG13G2 high-resistance poly resistor",

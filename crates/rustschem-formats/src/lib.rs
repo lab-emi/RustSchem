@@ -12,6 +12,7 @@ pub mod netlist;
 pub mod partition;
 pub mod pdk;
 pub mod qucs;
+pub mod rf_models;
 pub mod spice_import;
 pub mod xschem;
 

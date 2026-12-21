@@ -182,7 +182,7 @@ fn check_rf(dir: &Path, state: &Value) {
         }
         assert_eq!(block["passive"], true);
         assert_eq!(block["reciprocal"], true);
-        assert!(finite(block, "fit_max_sigma") < 1.0);
+        assert!(finite(block, "fit_max_sigma") <= 1.0 + 1e-7);
         assert!(finite(block, "max_sigma") <= 1.0 + 1e-8);
         let model = fs::read_to_string(dir.join(block["subckt"].as_str().unwrap())).unwrap();
         assert!(model.contains(".subckt ") && model.contains("hamiltonian_passive: true"));

@@ -170,14 +170,46 @@ pub fn builtin_function_names() -> &'static [&'static str] {
         "sfdr_db",
         "enob",
         "rollett_k",
+        "k_factor",
         "mu_stability",
+        "mu_1",
+        "mu_2",
         "mag_db",
         "msg_db",
+        "gmax_db",
         "vswr",
         "z_in",
         "y_in",
+        "z_diff",
+        "z_cm",
         "l_eff_nh",
+        "c_eff_ff",
+        "r_eff_ohm",
         "q_factor",
+        "srf_ghz",
+        "sdd",
+        "scc",
+        "sdc",
+        "scd",
+        "cmrr_db",
+        "imb_amp_db",
+        "imb_phase_deg",
+        "lp_nh",
+        "ls_nh",
+        "qp",
+        "qs",
+        "k_coupling",
+        "dbm",
+        "drain_eff",
+        "de",
+        "pae",
+        "p1db",
+        "ip1db",
+        "op1db",
+        "psat",
+        "imd3_dbc",
+        "iip3_dbm",
+        "oip3_dbm",
         "nf_db",
     ]
 }
@@ -239,12 +271,25 @@ impl ExprValue {
     }
 
     fn checked(self) -> ResultValue {
+        self.checked_with(false)
+    }
+
+    /// Reject non-finite samples. `nan_ok` admits `NaN` (never `±Inf`): the documented
+    /// "undefined at this point" value of `mag_db()` where `K < 1`.
+    fn checked_with(self, nan_ok: bool) -> ResultValue {
         if let Some(x) = self.axis() {
             if x.is_empty() || x.len() != self.len() || x.iter().any(|a| !a.is_finite()) {
                 return Err(invalid("empty or inconsistent sweep axis"));
             }
         }
-        if (0..self.len()).any(|i| !self.sample(i).is_finite()) {
+        let bad = |z: C| {
+            if nan_ok {
+                z.re.is_infinite() || z.im.is_infinite()
+            } else {
+                !z.is_finite()
+            }
+        };
+        if (0..self.len()).any(|i| bad(self.sample(i))) {
             return Err(invalid("non-finite expression result"));
         }
         Ok(self)
@@ -332,6 +377,7 @@ pub fn evaluate_expr(
         ctx,
         limits,
         steps: 0,
+        nan_ok: false,
     };
     let value = parser.parse(0, 1)?;
     if !parser.rest.trim().is_empty() {
@@ -353,6 +399,9 @@ struct Parser<'a> {
     ctx: &'a ExprContext,
     limits: &'a ExprEvalLimits,
     steps: usize,
+    /// Set once `mag_db()` contributes: its `K < 1` points are `NaN` by definition, so `NaN`
+    /// samples (never `±Inf`) are admitted for the rest of this expression.
+    nan_ok: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -407,7 +456,7 @@ impl<'a> Parser<'a> {
             Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => self.identifier(depth)?,
             _ => return Err(invalid("expected number, signal or function")),
         }
-        .checked()?;
+        .checked_with(self.nan_ok)?;
         while let Some(op) = self.peek() {
             let (left, right) = match op {
                 b'+' | b'-' => (1, 2),
@@ -421,7 +470,7 @@ impl<'a> Parser<'a> {
             self.rest = &self.rest[1..];
             let rhs = self.parse(right, depth + 1)?;
             self.charge(1 + lhs.len().max(rhs.len()) / 4096)?;
-            lhs = arithmetic(op, &[lhs, rhs])?.checked()?;
+            lhs = arithmetic(op, &[lhs, rhs])?.checked_with(self.nan_ok)?;
         }
         Ok(lhs)
     }
@@ -790,6 +839,9 @@ impl<'a> Parser<'a> {
             "thd" => "thd_db",
             "gm" => "gm_margin",
             "pk2pk" => "pp",
+            "k_factor" => "rollett_k",
+            "mu_1" => "mu_stability",
+            "de" => "drain_eff",
             other => other,
         };
         let mut args = Vec::new();
@@ -908,16 +960,21 @@ impl<'a> Parser<'a> {
                 spectral_metric(id, v, 5, self.limits.max_vec_len)
             }
             ("thd_db", [v, h]) => spectral_metric(id, v, integer(h, 2)?, self.limits.max_vec_len),
-            ("rollett_k" | "mu_stability" | "mag_db" | "msg_db", []) => {
+            ("rollett_k" | "mu_stability" | "mu_2" | "mag_db" | "msg_db" | "gmax_db", []) => {
                 let s = [
                     self.port("s", 1, 1)?,
                     self.port("s", 1, 2)?,
                     self.port("s", 2, 1)?,
                     self.port("s", 2, 2)?,
                 ];
+                self.nan_ok |= id == "mag_db";
                 stability(id, &s)
             }
-            ("rollett_k" | "mu_stability" | "mag_db" | "msg_db", [_, _, _, _]) => {
+            (
+                "rollett_k" | "mu_stability" | "mu_2" | "mag_db" | "msg_db" | "gmax_db",
+                [_, _, _, _],
+            ) => {
+                self.nan_ok |= id == "mag_db";
                 stability(id, args)
             }
             ("z_in" | "y_in", []) => {
@@ -927,7 +984,18 @@ impl<'a> Parser<'a> {
                 elementwise(args, true, |z| input_impedance(id, z[0], self.z0().into()))
             }
             ("z_in" | "y_in", [_, _]) => impedance(id, args),
-            ("l_eff_nh" | "q_factor", []) => {
+            ("z_diff" | "z_cm", []) => self.network(true, |n, s, z0| {
+                if n < 2 {
+                    return Err(invalid("expected at least a two-port network"));
+                }
+                let z = s_to_z(s, n, z0)?;
+                Ok(if id == "z_diff" {
+                    z[0] + z[n + 1] - z[1] - z[n]
+                } else {
+                    0.25 * (z[0] + z[n + 1] + z[1] + z[n])
+                })
+            }),
+            ("l_eff_nh" | "c_eff_ff" | "r_eff_ohm" | "q_factor" | "srf_ghz", []) => {
                 let z = self.network(true, |n, s, z0| {
                     if n > 2 {
                         return Err(invalid("expected a one- or two-port network"));
@@ -939,9 +1007,105 @@ impl<'a> Parser<'a> {
                         z[0] + z[3] - z[1] - z[2]
                     })
                 })?;
-                inductance(id, &z)
+                if id == "srf_ghz" {
+                    srf_ghz_from_z(&z)
+                } else {
+                    passive_metric(id, &z)
+                }
             }
-            ("l_eff_nh" | "q_factor", [z]) => inductance(id, z),
+            ("l_eff_nh" | "c_eff_ff" | "r_eff_ohm" | "q_factor", [z]) => passive_metric(id, z),
+            ("srf_ghz", [z]) => srf_ghz_from_z(z),
+            ("sdd" | "scc" | "sdc" | "scd", [r, c]) => {
+                let ri = integer(r, 1)?;
+                let ci = integer(c, 1)?;
+                if ri > 2 || ci > 2 {
+                    return Err(invalid("mixed-mode pair index must be 1 or 2"));
+                }
+                self.network(false, |n, s, _| mixed_mode_entry(id, n, s, ri, ci))
+            }
+            ("cmrr_db" | "imb_amp_db" | "imb_phase_deg", []) => {
+                let res = self.network(false, |n, s, _| {
+                    if n < 3 {
+                        return Err(invalid("balun metric requires at least 3 ports"));
+                    }
+                    let (sa, sb) = if n >= 4 {
+                        (s[2 * n], s[3 * n])
+                    } else {
+                        (s[n], s[2 * n])
+                    };
+                    let v = match id {
+                        "cmrr_db" => {
+                            let sd = (sa - sb).norm();
+                            let sc = (sa + sb).norm().max(1e-18);
+                            20. * (sd.max(1e-18) / sc).log10()
+                        }
+                        "imb_amp_db" => 20. * (sa.norm().max(1e-18) / sb.norm().max(1e-18)).log10(),
+                        _ => {
+                            let mut d = (sa.arg() - sb.arg()).to_degrees() - 180.0;
+                            while d > 180.0 {
+                                d -= 360.0;
+                            }
+                            while d < -180.0 {
+                                d += 360.0;
+                            }
+                            d
+                        }
+                    };
+                    Ok(C::from(v))
+                })?;
+                real_part_only(res)
+            }
+            ("lp_nh" | "ls_nh" | "qp" | "qs" | "k_coupling", []) => {
+                let res = self.network(true, |n, s, z0| {
+                    if n < 4 {
+                        return Err(invalid("transformer metric requires at least 4 ports"));
+                    }
+                    let z = s_to_z(s, n, z0)?;
+                    let zd11 = z[0] + z[n + 1] - z[1] - z[n];
+                    let zd22 = z[2 * n + 2] + z[3 * n + 3] - z[2 * n + 3] - z[3 * n + 2];
+                    let zd12 = z[2] - z[3] - z[n + 2] + z[n + 3];
+                    Ok(match id {
+                        "lp_nh" | "qp" => zd11,
+                        "ls_nh" | "qs" => zd22,
+                        _ => C::from(
+                            zd12.im.abs() / (zd11.im.abs() * zd22.im.abs()).max(1e-30).sqrt(),
+                        ),
+                    })
+                })?;
+                match id {
+                    "lp_nh" | "ls_nh" => passive_metric("l_eff_nh", &res),
+                    "qp" | "qs" => passive_metric("q_factor", &res),
+                    _ => real_part_only(res),
+                }
+            }
+            ("dbm", [p]) => elementwise(std::slice::from_ref(p), false, |v| {
+                C::from(10. * (v[0].re.max(1e-30) * 1e3).log10())
+            }),
+            ("drain_eff", [pout, pdc]) => elementwise(&[pout.clone(), pdc.clone()], false, |v| {
+                C::from(100. * v[0].re / v[1].re.max(1e-30))
+            }),
+            ("pae", [pout, pin, pdc]) => {
+                elementwise(&[pout.clone(), pin.clone(), pdc.clone()], false, |v| {
+                    C::from(100. * (v[0].re - v[1].re) / v[2].re.max(1e-30))
+                })
+            }
+            ("psat", [pout]) => {
+                let (_, y) = pout.real_trace()?;
+                let peak = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                Ok(Value::ScalarReal(peak))
+            }
+            ("p1db" | "ip1db" | "op1db", [pin, pout]) => compression_1db(pin, pout, id == "ip1db"),
+            ("imd3_dbc", [pfund, pim3]) => {
+                elementwise(&[pfund.clone(), pim3.clone()], false, |v| {
+                    C::from(v[1].re - v[0].re)
+                })
+            }
+            ("iip3_dbm", [pin, imd3]) => elementwise(&[pin.clone(), imd3.clone()], false, |v| {
+                C::from(v[0].re + 0.5 * v[1].re.abs())
+            }),
+            ("oip3_dbm", [pout, imd3]) => elementwise(&[pout.clone(), imd3.clone()], false, |v| {
+                C::from(v[0].re + 0.5 * v[1].re.abs())
+            }),
             ("nf_db", []) => self
                 .lookup("nf_db")?
                 .ok_or_else(|| invalid("missing noise figure")),
@@ -1419,11 +1583,28 @@ fn stability(id: &str, args: &[Value]) -> ResultValue {
         let value = match id {
             "rollett_k" => k,
             "mu_stability" => (1. - a.norm_sqr()) / ((d - delta * a.conj()).norm() + coupling),
-            // Reciprocal form avoids cancellation at large K.
+            "mu_2" => (1. - d.norm_sqr()) / ((a - delta * d.conj()).norm() + coupling),
+            // Reciprocal form avoids cancellation at large K. MAG is undefined (`NaN`) where
+            // the two-port is potentially unstable (`K < 1`).
             "mag_db" if k >= 1. => {
                 10. * (c.norm() / b.norm() / (k + ((k - 1.) * (k + 1.)).sqrt())).log10()
             }
             "msg_db" => 10. * (c.norm() / b.norm()).log10(),
+            // G_max: MAG where K >= 1, else MSG (RustSpice `mag_msg_db`, including its
+            // unilateral |S21|^2 limit and 1e-30 floor).
+            "gmax_db" => {
+                let gain = if b.norm() > 1e-30 {
+                    let msg = c.norm() / b.norm();
+                    if k >= 1. && k.is_finite() {
+                        msg / (k + ((k - 1.) * (k + 1.)).max(0.).sqrt())
+                    } else {
+                        msg
+                    }
+                } else {
+                    c.norm_sqr()
+                };
+                10. * gain.max(1e-30).log10()
+            }
             _ => f64::NAN,
         };
         C::from(value)
@@ -1442,19 +1623,107 @@ fn impedance(id: &str, args: &[Value]) -> ResultValue {
     elementwise(args, true, |z| input_impedance(id, z[0], z[1]))
 }
 
-fn inductance(id: &str, z: &Value) -> ResultValue {
-    if id == "q_factor" {
-        return elementwise(std::slice::from_ref(z), false, |v| {
+fn passive_metric(id: &str, z: &Value) -> ResultValue {
+    match id {
+        "q_factor" => elementwise(std::slice::from_ref(z), false, |v| {
             C::from(v[0].im / v[0].re)
-        });
+        }),
+        "r_eff_ohm" => elementwise(std::slice::from_ref(z), false, |v| C::from(v[0].re)),
+        "l_eff_nh" | "c_eff_ff" => {
+            let x = z
+                .axis()
+                .ok_or_else(|| invalid("reactive extraction requires a frequency sweep"))?;
+            let y = x
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let im = z.sample(i).im;
+                    let w = TAU * f.max(1.0);
+                    if id == "l_eff_nh" {
+                        im / w * 1e9
+                    } else if im.abs() < 1e-18 {
+                        f64::NAN
+                    } else {
+                        -1.0 / (w * im) * 1e15
+                    }
+                })
+                .collect();
+            Ok(Value::VecReal { x: x.to_vec(), y })
+        }
+        _ => Err(invalid("unknown passive metric")),
     }
+}
+
+fn srf_ghz_from_z(z: &Value) -> ResultValue {
     let x = z
         .axis()
-        .ok_or_else(|| invalid("inductance requires a frequency sweep"))?;
-    let y = x
-        .iter()
-        .enumerate()
-        .map(|(i, f)| z.sample(i).im / (TAU * f) * 1e9)
-        .collect();
-    Ok(Value::VecReal { x: x.to_vec(), y })
+        .ok_or_else(|| invalid("srf_ghz requires a frequency sweep"))?;
+    for i in 1..x.len() {
+        let im0 = z.sample(i - 1).im;
+        let im1 = z.sample(i).im;
+        if im0 > 0.0 && im1 <= 0.0 {
+            let frac = im0 / (im0 - im1);
+            return Ok(Value::ScalarReal(
+                (x[i - 1] + frac * (x[i] - x[i - 1])) * 1e-9,
+            ));
+        }
+    }
+    Err(invalid("no inductive-to-capacitive SRF crossing in sweep"))
+}
+
+fn real_part_only(v: Value) -> ResultValue {
+    match v {
+        Value::VecComplex { x, y } => Ok(Value::VecReal {
+            x,
+            y: y.into_iter().map(|c| c.re).collect(),
+        }),
+        Value::ScalarComplex(c) => Ok(Value::ScalarReal(c.re)),
+        other => Ok(other),
+    }
+}
+
+fn mixed_mode_entry(id: &str, n: usize, s: &[C], ri: usize, ci: usize) -> SchemResult<C> {
+    if n < 4 {
+        return Err(invalid("mixed-mode S-parameters require at least 4 ports"));
+    }
+    let at = |r: usize, c: usize| s[r * n + c];
+    let (rp, rn) = if ri == 1 { (0, 1) } else { (2, 3) };
+    let (cp, cn) = if ci == 1 { (0, 1) } else { (2, 3) };
+    let val = match id {
+        "sdd" => 0.5 * (at(rp, cp) - at(rp, cn) - at(rn, cp) + at(rn, cn)),
+        "scc" => 0.5 * (at(rp, cp) + at(rp, cn) + at(rn, cp) + at(rn, cn)),
+        "sdc" => 0.5 * (at(rp, cp) + at(rp, cn) - at(rn, cp) - at(rn, cn)),
+        _ => 0.5 * (at(rp, cp) - at(rp, cn) + at(rn, cp) - at(rn, cn)),
+    };
+    Ok(val)
+}
+
+fn compression_1db(pin: &Value, pout: &Value, return_input: bool) -> ResultValue {
+    let (_, xi) = pin.real_trace()?;
+    let (_, xo) = pout.real_trace()?;
+    if xi.len() != xo.len() || xi.len() < 2 {
+        return Err(invalid(
+            "p1db requires matched pin/pout traces of length >= 2",
+        ));
+    }
+    let g_lin = xo[0] - xi[0];
+    let target = g_lin - 1.0;
+    for i in 1..xi.len() {
+        let g0 = xo[i - 1] - xi[i - 1];
+        let g1 = xo[i] - xi[i];
+        if g0 >= target && g1 <= target {
+            let t = if (g0 - g1).abs() < 1e-18 {
+                0.0
+            } else {
+                (g0 - target) / (g0 - g1)
+            };
+            let v = if return_input {
+                xi[i - 1] + t * (xi[i] - xi[i - 1])
+            } else {
+                xo[i - 1] + t * (xo[i] - xo[i - 1])
+            };
+            return Ok(Value::ScalarReal(v));
+        }
+    }
+    Err(invalid("trace does not reach 1 dB gain compression"))
 }

@@ -114,6 +114,18 @@ RustSchem v2 (`schema_version: 2`) extends the schematic capture engine into the
 - **Multi-view partitioning, `rusteda-ams` co-sim & stacked Mixed Plot**: Partitioning honors `ViewConfig` (`functional` / `transistor` / `timed` / `extracted`, hard-locking `extracted` without Tier 3 PEX evidence), executes native lock-step SPICE + HDL co-simulation via `--backend rusteda-ams`, and renders stacked analog + 4-state digital (`0/1/X/Z`) + packed-bus Mixed Plots in SVG, PDF, and PNG.
 - **Direct GDS LVS, Flow Status Ribbon & semantic focus**: Supports direct `rustschem lvs --layout chip.gds` (via `RustLVS`), displays live Tier 0–3 abstract/sync status in the workbench Flow Status Ribbon, and exchanges semantic `rusteda.focus.v1` messages with `RustLayout` and `RustEDA Studio`. See the [Mixed-Signal CLI Guide](../crates/rustschem-cli/MIXED_SIGNAL.md).
 
+## RFIC PA & Layout-EM Flow
+
+RustSchem is the capture and analysis front end of the 6-stage mmWave PA flow, which also covers layout, EM extraction and re-centering. The flow runs from capture to adjoint re-centering on IHP SG13G2:
+
+- **Matching synthesis:** `rustschem match` synthesizes nine topologies (L/π/T, single and double stub, λ/4, transformer, balun, 2f₀/3f₀ trap). It works from a RustSpice `--sp-json` or straight from a load-pull optimum, and writes reviewable `rustschem.edit.v1` / `rustlayout.edit.v1` batches.
+- **Large-signal RF:** RustSpice provides `.hb` (1 and 2 tones), shooting `.pss`, `.loadpull`/`.sourcepull`, and SOA screening. `rustschem adjoint` exposes the HB metrics (`pae_pct`, `pout_dbm`, `vce_pk:<dev>`, …).
+- **RF plotting:** five RF plot modes (`load_pull_smith`, `stability_circles`, `dynamic_load_line`, `pa_power_sweep`, `polar`) bring the plotter to 13 modes.
+- **Extracted view:** an `rf_extracted` simulation view binds the `rusteda flow rf-extract` output. It uses exact Touchstone `Y` blocks for `.sp`/`.hb` and passive Vector-Fit macros for `.tran`/`.pss`, in either `per_block` or `coupled_passive_network` mode.
+- **Flagships:** four 28 GHz flagships (cascode, differential neutralized, Class-F, Doherty) check every stage against `ngspice-47`, KLayout and AWS Palace receipts. All four flagships run all six stages (`stages_pending: []`), including post-EM `rf-opt` and PCell Jacobians (with live chained `RustLayout → RustEMS → RustSpice` adjoint optimization on the cascode PA).
+
+See [RFIC PA Flow](rfic-pa-flow.md) for the contracts, the G1–G8 verification snapshot, the 4-flagship summary and the referee caveats.
+
 ## Documentation
 
 | Page | Contents |
@@ -121,6 +133,7 @@ RustSchem v2 (`schema_version: 2`) extends the schematic capture engine into the
 | [Architecture](architecture.md) | The 8-crate graph, integer `CoordMgu` geometry, the arena, canonical revisions, transactions, connectivity and ERC, the placer and router, the 4-backend renderer, the SimulationBus, the plotter |
 | [CLI & Agents](cli-and-agents.md) | The `rusteda.v1` envelope, exit codes, `--base-rev` concurrency, and every subcommand with examples |
 | [Simulators](simulators.md) | RustSpice, the Interactive Tuner, the RustEMS EM cache, the chained adjoint, PDK corners, `rustschem-expr`, TOML plugins and their sandbox |
+| [RFIC PA Flow](rfic-pa-flow.md) | End-to-end 6-stage RFIC PA & Layout-EM co-simulation: `rustschem match`, `.hb`/`.pss`/load-pull/SOA, 5 RF plot modes, `rf-extract`, `rf-opt`, and referee caveats |
 | [Compatibility](compatibility.md) | xschem, Qucs-S, SPICE, CDL, RustLVS, SPEF and RustLayout cross-probing |
 | [Visual Style](visual-style.md) | The Paper & Ink drafting standard and connectivity drawing rules |
 | [Benchmarks](benchmarks.md) | The Phase 7 Apple M6 campaign: CPU (0% GPU) stages, Metal GPU stages, and the `ngspice`, `qucs-s` and `xschem` comparisons |

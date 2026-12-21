@@ -71,16 +71,30 @@ const REQUIRED_IDS: &[&str] = &[
     "rf_ems:tline",
     "rf_ems:balun",
     "rf_ems:coupler",
+    "rf_ems:coupler_90_ideal",
+    "rf_ems:wilkinson_ideal",
+    "rf_ems:dc_block",
+    "rf_ems:rf_choke",
+    "rf_ems:bias_tee",
+    "rf_ems:harmonic_tuner",
+    "rf_ems:ideal_xfmr",
     "rf_ems:em_spiral_ind",
     "rf_ems:em_xfmr",
     "rf_ems:em_bondwire",
     "rf_ems:em_pcb_block",
     "rf_ems:snp_nport",
+    "rf_ems:em_nport",
+    "rf_ems:em_ind_ct",
+    "rf_ems:em_xfmr_ct",
     "ihp:sg13_lv_nmos",
     "ihp:sg13_lv_pmos",
     "ihp:sg13_hv_nmos",
     "ihp:sg13_hv_pmos",
     "ihp:npn13G2",
+    "ihp:npn13G2l",
+    "ihp:npn13G2v",
+    "ihp:svaricap",
+    "ihp:bondpad",
     "ihp:rhigh",
     "ihp:rppd",
     "ihp:cmim",
@@ -289,7 +303,7 @@ fn builtin_symbols_are_schema_valid() {
     let lib = SymbolLibrary::builtin();
     for id in lib.list_ids() {
         let doc = lib.get(id).expect("listed id resolves");
-        check_doc_integrity(doc, id != "rf_ems:snp_nport");
+        check_doc_integrity(doc, !matches!(id, "rf_ems:snp_nport" | "rf_ems:em_nport"));
     }
     for n in 1..=32 {
         let doc = build_snp_nport(n);
@@ -363,6 +377,8 @@ fn normative_pin_geometry_matches_visual_style() {
         ("analog_basic:pmos_bubble", pmos3, Some(mos_bbox)),
         ("analog_basic:npn", npn, Some(mos_bbox)),
         ("ihp:npn13G2", npn_bn, Some(mos_bbox)),
+        ("ihp:npn13G2l", npn_bn, Some(mos_bbox)),
+        ("ihp:npn13G2v", npn_bn, Some(mos_bbox)),
         ("analog_basic:res", pn, Some(two_bbox)),
         ("analog_basic:cap", pn, Some(two_bbox)),
         ("analog_basic:ind", pn, Some(two_bbox)),

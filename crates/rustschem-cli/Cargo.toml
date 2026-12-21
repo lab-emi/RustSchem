@@ -23,6 +23,7 @@ rustschem-symbols.workspace = true
 rustschem-layout.workspace = true
 rustschem-formats.workspace = true
 rustschem-sim.workspace = true
+rustschem-rf-synth.workspace = true
 rustschem-render.workspace = true
 rustschem-app = { workspace = true, optional = true }
 rusteda-compute.workspace = true

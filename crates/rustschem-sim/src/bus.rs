@@ -74,6 +74,10 @@ pub struct SimRequest {
     pub timeout_secs: u64,
     /// Optional cooperative cancellation (interactive tuner).
     pub cancel: Option<TunerCancellation>,
+    /// Optional `RustSpice` SOA PDK preset (e.g. `ihp-sg13g2`).
+    pub soa_pdk: Option<String>,
+    /// Fail `RustSpice` execution on error-level SOA violations.
+    pub strict_soa: bool,
 }
 
 impl Default for SimRequest {
@@ -99,6 +103,8 @@ impl Default for SimRequest {
             extra_includes: Vec::new(),
             timeout_secs: 300,
             cancel: None,
+            soa_pdk: None,
+            strict_soa: false,
         }
     }
 }
@@ -115,6 +121,9 @@ pub struct SimResponse {
     /// Every rawfile produced (one per executed deck).
     pub raw_paths: Vec<PathBuf>,
     pub sp_json_path: Option<PathBuf>,
+    pub hb_json_path: Option<PathBuf>,
+    pub pss_json_path: Option<PathBuf>,
+    pub sweep_json_path: Option<PathBuf>,
     pub em_artifacts: Vec<EmBlockArtifact>,
     pub dataset: SimDataset,
     pub sp: Option<SpAnalysisJson>,
@@ -163,6 +172,11 @@ pub struct AdjointRequest {
     pub param_overrides: BTreeMap<String, String>,
     /// Extra SPICE `.include` files.
     pub extra_includes: Vec<PathBuf>,
+    /// Circuit parameters (`DEV.PARAM`) passed to `rustspice --adjoint-params` for `.sp`/`.hb`
+    /// adjoints (e.g. `Vb1.dc`, `Lc.l`, `Xq1.Nx`).
+    pub adjoint_params: Vec<String>,
+    /// Optional `--hb-gmres-threshold` override passed to `rustspice` for `.hb` adjoints.
+    pub hb_gmres_threshold: Option<usize>,
     /// Wall-clock timeout per subprocess (seconds).
     pub timeout_secs: u64,
 }
@@ -185,6 +199,8 @@ impl Default for AdjointRequest {
             osdi_paths: Vec::new(),
             param_overrides: BTreeMap::new(),
             extra_includes: Vec::new(),
+            adjoint_params: Vec::new(),
+            hb_gmres_threshold: None,
             timeout_secs: 300,
         }
     }
@@ -205,9 +221,18 @@ pub struct ChainedEmGradient {
     pub s21: (f64, f64),
     /// Full row-major `N x N` circuit `dS/dp`.
     pub ds_dp: Vec<(f64, f64)>,
-    /// `d|S_ij|_dB/dp` of the requested RF target (e.g. `db(s21)`).
+    /// `d|target|_dB/dp` when the requested RF target is an S-parameter or dB-valued metric.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub d_target_db_dp: Option<f64>,
+    /// Evaluated scalar value of the requested RF target at this frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_value: Option<f64>,
+    /// Exact scalar derivative `d(target)/dp` in `target_units` at this frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d_target_dp: Option<f64>,
+    /// Units of `target_value` / `d_target_dp` numerator (e.g. `dB`, `linear`, `deg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_units: Option<String>,
 }
 
 /// Unified report from DC and/or chained EM+SPICE adjoint execution.
@@ -223,6 +248,12 @@ pub struct AdjointChainReport {
     pub netlist_path: Option<PathBuf>,
     pub num_ports: usize,
     pub frequencies_hz: Vec<f64>,
+    /// Per-parameter `.sp` scalar target gradients (`DEV.PARAM -> [d_target/dp per freq]`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sp_param_gradients: BTreeMap<String, Vec<f64>>,
+    /// Raw `rustspice.hb-adjoint.v1` payload when running a harmonic-balance adjoint target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hb_adjoint: Option<serde_json::Value>,
 }
 
 /// Top-level simulation orchestrator.
@@ -257,7 +288,10 @@ fn analysis_kind_name(kind: AnalysisKind) -> &'static str {
 }
 
 /// Keep only analyses whose kind (or id) is listed in `filter` (no-op for an empty filter).
-fn apply_analysis_filter(db: &mut SchematicDb, filter: &[String]) -> SchemResult<()> {
+///
+/// # Errors
+/// An entry that is neither a known analysis kind nor an analysis id of `db`.
+pub fn apply_analysis_filter(db: &mut SchematicDb, filter: &[String]) -> SchemResult<()> {
     let wanted: BTreeSet<String> = filter
         .iter()
         .flat_map(|f| f.split(','))
@@ -469,8 +503,9 @@ fn rename_subckt(text: &str, old: &str, new_name: &str) -> (String, usize) {
 }
 
 /// Write per-instance Vector-Fit wrapper decks so each EM symbol instantiates a `.subckt`
-/// whose pins match the symbol's netlist pin order (the macromodel's reference node is tied
-/// to the symbol `REF` pin, or to ground when the symbol has none).
+/// whose pins match the symbol's netlist pin order followed by the reference node `ref`: the
+/// symbol's own `REF` pin when it has one, else an explicit trailing `ref` pin that the
+/// netlister binds to the sheet ground net (never a hardcoded global `0` inside the wrapper).
 fn write_vf_wrappers(
     db: &SchematicDb,
     symbols: &SymbolLibrary,
@@ -501,12 +536,15 @@ fn write_vf_wrappers(
             pins.extend(&variant.extra_pins);
         }
         pins.sort_by_key(|p| p.netlist_order);
-        let pin_names: Vec<String> = pins
+        let mut pin_names: Vec<String> = pins
             .iter()
             .map(|p| sanitize_ident(&p.name.to_ascii_lowercase()))
             .collect();
         let has_ref = pins.last().is_some_and(|p| p.name == "REF");
         let signal = pin_names.len() - usize::from(has_ref);
+        if !has_ref {
+            pin_names.push("ref".to_owned());
+        }
         let text = fs::read_to_string(path).map_err(|e| io_err(path, &e))?;
         let ident = sanitize_ident(&art.refdes);
         let core = format!("em_{ident}_core");
@@ -525,7 +563,7 @@ fn write_vf_wrappers(
             art.refdes, art.cache_key
         );
         deck.push_str(&renamed);
-        let reference = if has_ref { "ref" } else { "0" };
+        let reference = &pin_names[signal];
         deck.push_str(&format!(".subckt {wrapper} {}\n", pin_names.join(" ")));
         deck.push_str(&format!(
             "Xcore {} {reference} {core}\n",
@@ -561,21 +599,58 @@ fn non_identity_port_map(blocks: &[(String, EmBlockSpec)]) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// Mixed-mode 4-port S-parameter family matching `rustschem_sim::expr::mixed_mode_entry`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MixedModeKind {
+    Sdd,
+    Scc,
+    Sdc,
+    Scd,
+}
+
+/// Scalar `.sp`-derivable RF adjoint figure of merit accepted by `rustschem adjoint --target`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RfAdjointTarget {
+    /// Single-ended `S_ij` (1-based). When `in_db` is true, `d_target_dp` is `d|S_ij|_dB/dp`;
+    /// otherwise `d|S_ij|/dp` (while `d_target_db_dp` still reports `d|S_ij|_dB/dp`).
+    SParam { i: usize, j: usize, in_db: bool },
+    /// Rollett stability factor `K`.
+    RollettK,
+    /// Edwards-Sinsky load stability factor `mu_1`.
+    Mu1,
+    /// Edwards-Sinsky source stability factor `mu_2`.
+    Mu2,
+    /// Maximum stable gain `MSG = 10 log10(|S21|/|S12|)` in dB.
+    MsgDb,
+    /// Maximum available/stable gain (`MAG` for `K >= 1`, `MSG` for `K < 1`) in dB.
+    MagMsgDb,
+    /// 4-port mixed-mode S-parameter (1-based pair indices `1` or `2`).
+    MixedMode {
+        kind: MixedModeKind,
+        i: usize,
+        j: usize,
+        in_db: bool,
+    },
+    /// Balun / differential common-mode rejection ratio `CMRR` in dB (`n >= 3`).
+    CmrrDb,
+    /// Balun amplitude imbalance `20 log10(|Sa|/|Sb|)` in dB (`n >= 3`).
+    ImbAmpDb,
+    /// Balun phase imbalance relative to 180 deg (`n >= 3`).
+    ImbPhaseDeg,
+    /// Noise figure `NF` in dB (read directly from `RustSpice` `--sp-adjoint` `metric_adjoints`).
+    NfDb,
+}
+
 /// Parse an RF figure-of-merit target (`s21`, `s(2,1)`, `db(s21)`, `s21_db`) into 1-based `(i, j)`.
 #[must_use]
 pub fn parse_rf_target(target: &str) -> Option<(usize, usize)> {
-    let l: String = target
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    let inner = l
-        .strip_prefix("db(")
-        .and_then(|s| s.strip_suffix(')'))
-        .or_else(|| l.strip_suffix("_db"))
-        .unwrap_or(&l);
-    let rest = inner.strip_prefix('s')?;
+    match parse_rf_adjoint_target(target) {
+        Some(RfAdjointTarget::SParam { i, j, .. }) => Some((i, j)),
+        _ => None,
+    }
+}
+
+fn parse_pair_indices(rest: &str) -> Option<(usize, usize)> {
     let (i, j) = if let Some(args) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
         let (a, b) = args.split_once(',')?;
         (a.parse::<usize>().ok()?, b.parse::<usize>().ok()?)
@@ -586,6 +661,340 @@ pub fn parse_rf_target(target: &str) -> Option<(usize, usize)> {
         return None;
     };
     (i >= 1 && j >= 1).then_some((i, j))
+}
+
+/// Parse any `.sp`-derivable scalar RF adjoint target (`s21`, `db(s21)`, `s11_db`, `rollett_k`,
+/// `mu_1`, `mu_2`, `msg_db`, `mag_msg_db`, `gmax_db`, `sdd21`, `db(sdd21)`, `cmrr_db`,
+/// `imb_amp_db`, `imb_phase_deg`).
+#[must_use]
+pub fn parse_rf_adjoint_target(target: &str) -> Option<RfAdjointTarget> {
+    let l: String = target
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let stripped = l.strip_suffix("()").unwrap_or(&l);
+    match stripped {
+        "rollett_k" | "k_factor" => return Some(RfAdjointTarget::RollettK),
+        "mu_1" | "mu1" | "mu_stability" => return Some(RfAdjointTarget::Mu1),
+        "mu_2" | "mu2" => return Some(RfAdjointTarget::Mu2),
+        "msg_db" | "msg" => return Some(RfAdjointTarget::MsgDb),
+        "mag_msg_db" | "gmax_db" | "gmax" => return Some(RfAdjointTarget::MagMsgDb),
+        "cmrr_db" | "cmrr" => return Some(RfAdjointTarget::CmrrDb),
+        "imb_amp_db" => return Some(RfAdjointTarget::ImbAmpDb),
+        "imb_phase_deg" => return Some(RfAdjointTarget::ImbPhaseDeg),
+        "nf_db" | "nf" => return Some(RfAdjointTarget::NfDb),
+        _ => {}
+    }
+    let (inner, in_db) = if let Some(s) = stripped
+        .strip_prefix("db(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        (s, true)
+    } else if let Some(s) = stripped.strip_suffix("_db") {
+        (s, true)
+    } else {
+        (stripped, false)
+    };
+    for (prefix, kind) in [
+        ("sdd", MixedModeKind::Sdd),
+        ("scc", MixedModeKind::Scc),
+        ("sdc", MixedModeKind::Sdc),
+        ("scd", MixedModeKind::Scd),
+    ] {
+        if let Some(rest) = inner.strip_prefix(prefix) {
+            let (i, j) = parse_pair_indices(rest)?;
+            if i <= 2 && j <= 2 {
+                return Some(RfAdjointTarget::MixedMode { kind, i, j, in_db });
+            }
+            return None;
+        }
+    }
+    if let Some(rest) = inner.strip_prefix('s') {
+        let (i, j) = parse_pair_indices(rest)?;
+        return Some(RfAdjointTarget::SParam { i, j, in_db });
+    }
+    None
+}
+
+/// Parse a large-signal `.hb` adjoint target into its canonical `RustSpice` metric key (and
+/// optional `--hb-adjoint-peak` selector `Dev.vce` / `Dev.vbe` / `Dev.vds`).
+#[must_use]
+pub fn parse_hb_adjoint_target(target: &str) -> Option<(String, Option<String>)> {
+    let trimmed = target.trim();
+    if let Some((prefix, dev)) = trimmed.split_once(':') {
+        let p = prefix.trim().to_ascii_lowercase();
+        let d = dev.trim();
+        if !d.is_empty() && matches!(p.as_str(), "vce_pk" | "vbe_pk" | "vds_pk") {
+            let term = p.trim_end_matches("_pk");
+            return Some((format!("{p}:{d}"), Some(format!("{d}.{term}"))));
+        }
+    }
+    let l: String = trimmed
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let stripped = l.strip_suffix("()").unwrap_or(&l);
+    let key = match stripped {
+        "pae" | "pae_pct" => "pae_pct",
+        "pout" | "pout_dbm" => "pout_dbm",
+        "pin_delivered_dbm" | "pin_del" => "pin_delivered_dbm",
+        "gain" | "gain_db" => "gain_db",
+        "gt" | "gt_db" => "gt_db",
+        "gp" | "gp_db" => "gp_db",
+        "de" | "drain_eff" | "de_pct" => "de_pct",
+        "pdc" | "pdc_w" => "pdc_w",
+        "am_pm" | "am_pm_deg" => "am_pm_deg",
+        "imd3" | "imd3_dbc" => "imd3_dbc",
+        "oip3" | "oip3_dbm" => "oip3_dbm",
+        "iip3" | "iip3_dbm" => "iip3_dbm",
+        "max_dt_k" => "max_dt_k",
+        "vce_pk" => "vce_pk",
+        "vds_pk" => "vds_pk",
+        _ => return None,
+    };
+    Some((key.to_owned(), None))
+}
+
+fn db_grad(s: Complex64, ds: Complex64) -> f64 {
+    if s.norm() > 0.0 {
+        DB_PER_NEPER * (ds / s).re
+    } else {
+        0.0
+    }
+}
+
+fn norm_grad(s: Complex64, ds: Complex64) -> f64 {
+    let n = s.norm();
+    if n > 0.0 { (s.conj() * ds).re / n } else { 0.0 }
+}
+
+fn norm_sqr_grad(s: Complex64, ds: Complex64) -> f64 {
+    2.0 * (s.conj() * ds).re
+}
+
+fn eval_mixed_mode(
+    kind: MixedModeKind,
+    n: usize,
+    m: &[Complex64],
+    ri: usize,
+    ci: usize,
+) -> Complex64 {
+    let at = |r: usize, c: usize| m[r * n + c];
+    let (rp, rn) = if ri == 1 { (0, 1) } else { (2, 3) };
+    let (cp, cn) = if ci == 1 { (0, 1) } else { (2, 3) };
+    match kind {
+        MixedModeKind::Sdd => 0.5 * (at(rp, cp) - at(rp, cn) - at(rn, cp) + at(rn, cn)),
+        MixedModeKind::Scc => 0.5 * (at(rp, cp) + at(rp, cn) + at(rn, cp) + at(rn, cn)),
+        MixedModeKind::Sdc => 0.5 * (at(rp, cp) + at(rp, cn) - at(rn, cp) - at(rn, cn)),
+        MixedModeKind::Scd => 0.5 * (at(rp, cp) - at(rp, cn) + at(rn, cp) - at(rn, cn)),
+    }
+}
+
+fn balun_pair(n: usize, m: &[Complex64]) -> (Complex64, Complex64) {
+    if n >= 4 {
+        (m[2 * n], m[3 * n])
+    } else {
+        (m[n], m[2 * n])
+    }
+}
+
+/// Evaluate `(value, d_value_dp, d_target_db_dp, units)` of `target` from `n x n` `S` and `dS/dp`.
+///
+/// # Errors
+/// Returns `SchemError::InvalidOp` when the circuit does not have enough ports for `target`.
+pub fn eval_rf_target_adjoint(
+    target: RfAdjointTarget,
+    n: usize,
+    s: &[Complex64],
+    ds: &[Complex64],
+) -> SchemResult<(f64, f64, Option<f64>, &'static str)> {
+    let at = |r: usize, c: usize| (s[r * n + c], ds[r * n + c]);
+    let db_val = |z: Complex64| 20.0 * z.norm().max(1e-30).log10();
+    match target {
+        RfAdjointTarget::SParam { i, j, in_db } => {
+            if n == 0 || i > n || j > n {
+                return Err(SchemError::InvalidOp(format!(
+                    "target S{i}{j} is out of range for a {n}-port circuit"
+                )));
+            }
+            let (st, dst) = at(i - 1, j - 1);
+            let gdb = db_grad(st, dst);
+            if in_db {
+                Ok((db_val(st), gdb, Some(gdb), "dB"))
+            } else {
+                Ok((st.norm(), norm_grad(st, dst), Some(gdb), "linear"))
+            }
+        }
+        RfAdjointTarget::RollettK
+        | RfAdjointTarget::Mu1
+        | RfAdjointTarget::Mu2
+        | RfAdjointTarget::MsgDb
+        | RfAdjointTarget::MagMsgDb => {
+            if n < 2 {
+                return Err(SchemError::InvalidOp(format!(
+                    "2-port RF target requires at least 2 ports, got {n}"
+                )));
+            }
+            let (a, da) = at(0, 0);
+            let (b, db) = at(0, 1);
+            let (c, dc) = at(1, 0);
+            let (d, dd) = at(1, 1);
+            let delta = a * d - b * c;
+            let ddelta = da * d + a * dd - db * c - b * dc;
+            let bc = b * c;
+            let dbc = db * c + b * dc;
+            let coupling = bc.norm();
+            let dcoupling = norm_grad(bc, dbc);
+            let k_num = 1.0 - a.norm_sqr() - d.norm_sqr() + delta.norm_sqr();
+            let dk_num =
+                -norm_sqr_grad(a, da) - norm_sqr_grad(d, dd) + norm_sqr_grad(delta, ddelta);
+            let k_den = 2.0 * coupling;
+            let (k, dk) = if k_den > 1e-30 {
+                (
+                    k_num / k_den,
+                    (dk_num * k_den - k_num * (2.0 * dcoupling)) / (k_den * k_den),
+                )
+            } else {
+                (f64::INFINITY, 0.0)
+            };
+            let db10 = 0.5 * DB_PER_NEPER;
+            match target {
+                RfAdjointTarget::RollettK => Ok((k, dk, None, "linear")),
+                RfAdjointTarget::Mu1 => {
+                    let num = 1.0 - a.norm_sqr();
+                    let dnum = -norm_sqr_grad(a, da);
+                    let w = d - delta * a.conj();
+                    let dw = dd - ddelta * a.conj() - delta * da.conj();
+                    let den = w.norm() + coupling;
+                    let dden = norm_grad(w, dw) + dcoupling;
+                    let dmu = if den > 1e-30 {
+                        (dnum * den - num * dden) / (den * den)
+                    } else {
+                        0.0
+                    };
+                    Ok((num / den, dmu, None, "linear"))
+                }
+                RfAdjointTarget::Mu2 => {
+                    let num = 1.0 - d.norm_sqr();
+                    let dnum = -norm_sqr_grad(d, dd);
+                    let w = a - delta * d.conj();
+                    let dw = da - ddelta * d.conj() - delta * dd.conj();
+                    let den = w.norm() + coupling;
+                    let dden = norm_grad(w, dw) + dcoupling;
+                    let dmu = if den > 1e-30 {
+                        (dnum * den - num * dden) / (den * den)
+                    } else {
+                        0.0
+                    };
+                    Ok((num / den, dmu, None, "linear"))
+                }
+                RfAdjointTarget::MsgDb => {
+                    let val = 10.0 * (c.norm().max(1e-30) / b.norm().max(1e-30)).log10();
+                    let dval = 0.5 * (db_grad(c, dc) - db_grad(b, db));
+                    Ok((val, dval, Some(dval), "dB"))
+                }
+                RfAdjointTarget::MagMsgDb => {
+                    let (val, dval) = if b.norm() > 1e-30 {
+                        let msg = c.norm().max(1e-30) / b.norm();
+                        let dmsg_db = 0.5 * (db_grad(c, dc) - db_grad(b, db));
+                        if k >= 1.0 && k.is_finite() {
+                            let r = ((k - 1.0) * (k + 1.0)).max(0.0).sqrt();
+                            let v = 10.0 * (msg / (k + r)).log10();
+                            let dv = if r > 1e-15 {
+                                dmsg_db - db10 * (dk / r)
+                            } else {
+                                dmsg_db
+                            };
+                            (v, dv)
+                        } else {
+                            (10.0 * msg.log10(), dmsg_db)
+                        }
+                    } else {
+                        let da2 = (1.0 - a.norm_sqr()).max(1e-30);
+                        let dd2 = (1.0 - d.norm_sqr()).max(1e-30);
+                        let v = 10.0 * (c.norm_sqr().max(1e-30) / (da2 * dd2)).log10();
+                        let dv = db_grad(c, dc)
+                            + db10 * (norm_sqr_grad(a, da) / da2 + norm_sqr_grad(d, dd) / dd2);
+                        (v, dv)
+                    };
+                    Ok((val, dval, Some(dval), "dB"))
+                }
+                _ => unreachable!(),
+            }
+        }
+        RfAdjointTarget::MixedMode { kind, i, j, in_db } => {
+            if n < 4 {
+                return Err(SchemError::InvalidOp(format!(
+                    "mixed-mode S-parameter target requires at least 4 ports, got {n}"
+                )));
+            }
+            let st = eval_mixed_mode(kind, n, s, i, j);
+            let dst = eval_mixed_mode(kind, n, ds, i, j);
+            let gdb = db_grad(st, dst);
+            if in_db {
+                Ok((db_val(st), gdb, Some(gdb), "dB"))
+            } else {
+                Ok((st.norm(), norm_grad(st, dst), Some(gdb), "linear"))
+            }
+        }
+        RfAdjointTarget::CmrrDb | RfAdjointTarget::ImbAmpDb | RfAdjointTarget::ImbPhaseDeg => {
+            if n < 3 {
+                return Err(SchemError::InvalidOp(format!(
+                    "balun metric target requires at least 3 ports, got {n}"
+                )));
+            }
+            let (sa, sb) = balun_pair(n, s);
+            let (dsa, dsb) = balun_pair(n, ds);
+            match target {
+                RfAdjointTarget::CmrrDb => {
+                    let sd = sa - sb;
+                    let dsd = dsa - dsb;
+                    let sc = sa + sb;
+                    let dsc = dsa + dsb;
+                    let val = 20.0 * (sd.norm().max(1e-18) / sc.norm().max(1e-18)).log10();
+                    let dval = if sd.norm() > 1e-18 && sc.norm() > 1e-18 {
+                        db_grad(sd, dsd) - db_grad(sc, dsc)
+                    } else {
+                        0.0
+                    };
+                    Ok((val, dval, Some(dval), "dB"))
+                }
+                RfAdjointTarget::ImbAmpDb => {
+                    let val = 20.0 * (sa.norm().max(1e-18) / sb.norm().max(1e-18)).log10();
+                    let dval = db_grad(sa, dsa) - db_grad(sb, dsb);
+                    Ok((val, dval, Some(dval), "dB"))
+                }
+                RfAdjointTarget::ImbPhaseDeg => {
+                    let mut val = (sa.arg() - sb.arg()).to_degrees() - 180.0;
+                    while val > 180.0 {
+                        val -= 360.0;
+                    }
+                    while val < -180.0 {
+                        val += 360.0;
+                    }
+                    let d_arg_a = if sa.norm() > 1e-30 {
+                        (dsa / sa).im
+                    } else {
+                        0.0
+                    };
+                    let d_arg_b = if sb.norm() > 1e-30 {
+                        (dsb / sb).im
+                    } else {
+                        0.0
+                    };
+                    Ok((val, (d_arg_a - d_arg_b).to_degrees(), None, "deg"))
+                }
+                _ => unreachable!(),
+            }
+        }
+        RfAdjointTarget::NfDb => Err(SchemError::InvalidOp(
+            "nf_db derivative is supplied directly by RustSpice --sp-adjoint metric_adjoints"
+                .to_owned(),
+        )),
+    }
 }
 
 fn prefixed(prefix: &str, name: &str) -> String {
@@ -604,23 +1013,40 @@ fn dedup_diagnostics(diags: &mut Vec<Diagnostic>) {
     diags.retain(|d| seen.insert((d.code.clone(), d.message.clone())));
 }
 
+/// OSDI models of a run plus the pinned PDK snapshot (`pdk_root` / `pdk_snapshot` metadata) and
+/// any explicit mixed-snapshot warnings.
 fn resolve_osdi(
     db: &SchematicDb,
     pdk_override: Option<PdkKind>,
     corner: ProcessCorner,
     include_pdk_libs: bool,
     explicit: &[PathBuf],
-) -> Vec<PathBuf> {
+) -> (Vec<PathBuf>, BTreeMap<String, String>, Vec<Diagnostic>) {
     let mut osdi: Vec<PathBuf> = explicit.to_vec();
+    let mut metadata = BTreeMap::new();
+    let mut diagnostics = Vec::new();
     let pdk = pdk_override.or_else(|| db.pdk.as_deref().and_then(|s| PdkKind::parse(s).ok()));
     if include_pdk_libs || pdk.is_some() {
-        for p in resolve_pdk_context(pdk, corner).osdi_paths {
+        let context = resolve_pdk_context(pdk, corner);
+        for p in context.osdi_paths {
             if !osdi.contains(&p) {
                 osdi.push(p);
             }
         }
+        if let Some(root) = &context.pdk_root {
+            metadata.insert("pdk_root".to_owned(), root.to_string_lossy().into_owned());
+        }
+        if let Some(snapshot) = context.pdk_snapshot {
+            metadata.insert("pdk_snapshot".to_owned(), snapshot);
+        }
+        diagnostics.extend(
+            context
+                .warnings
+                .into_iter()
+                .map(|w| Diagnostic::warning("RSCHEM_PDK_MIXED_SNAPSHOT", w)),
+        );
     }
-    osdi
+    (osdi, metadata, diagnostics)
 }
 
 fn include_strings(paths: &[PathBuf]) -> SchemResult<Vec<String>> {
@@ -784,13 +1210,14 @@ impl SimulationBus {
             (BTreeMap::new(), Vec::new())
         };
 
-        let osdi_paths = resolve_osdi(
+        let (osdi_paths, pdk_metadata, pdk_diagnostics) = resolve_osdi(
             &sim_db,
             req.pdk_override,
             req.corner,
             req.include_pdk_libs,
             &req.osdi_paths,
         );
+        diagnostics.extend(pdk_diagnostics);
         let base = NetlistOptions {
             dialect,
             corner: req.corner,
@@ -801,15 +1228,22 @@ impl SimulationBus {
             em_resolved_files: BTreeMap::new(),
             em_subckt_names: BTreeMap::new(),
             extra_includes: include_strings(&req.extra_includes)?,
+            force_rf_ports: false,
         };
 
-        let plans: Vec<DeckPlan> = if em_artifacts.is_empty() {
-            vec![DeckPlan {
-                suffix: "",
-                db: sim_db.clone(),
-                vector_fit: false,
-            }]
-        } else if touchstone_ok && has_tran && has_non_tran {
+        // RF ports are S-parameter port cards in a `.sp` deck but driven Thevenin sources with
+        // a z0 termination in `.tran`: a sheet with both analyses gets one deck per form (the
+        // native backend runs every deck; plugins run a single deck).
+        let rf_port_split = native
+            && has_tran
+            && kinds.contains(&AnalysisKind::Sp)
+            && sim_db
+                .instances
+                .iter()
+                .any(|(_, i)| i.symbol == "rf_ems:rf_port" && !i.spice_ignore);
+        let plans: Vec<DeckPlan> = if rf_port_split
+            || (!em_artifacts.is_empty() && touchstone_ok && has_tran && has_non_tran)
+        {
             vec![
                 DeckPlan {
                     suffix: "",
@@ -819,9 +1253,15 @@ impl SimulationBus {
                 DeckPlan {
                     suffix: "_tran",
                     db: with_analyses(&sim_db, |k| k == AnalysisKind::Tran),
-                    vector_fit: true,
+                    vector_fit: !em_artifacts.is_empty(),
                 },
             ]
+        } else if em_artifacts.is_empty() {
+            vec![DeckPlan {
+                suffix: "",
+                db: sim_db.clone(),
+                vector_fit: false,
+            }]
         } else {
             vec![DeckPlan {
                 suffix: "",
@@ -856,6 +1296,9 @@ impl SimulationBus {
         let mut dataset = SimDataset::default();
         let mut sp = None;
         let mut sp_json_path = None;
+        let mut hb_json_path = None;
+        let mut pss_json_path = None;
+        let mut sweep_json_path = None;
         let mut raw_paths = Vec::new();
         let mut op_nodes = BTreeMap::new();
         let mut plugin = None;
@@ -966,6 +1409,9 @@ impl SimulationBus {
                 pdk_override: req.pdk_override,
                 include_pdk_libs: req.include_pdk_libs,
                 timeout_secs: req.timeout_secs,
+                soa_pdk: req.soa_pdk.clone(),
+                strict_soa: req.strict_soa,
+                ..RustSpiceRunOptions::default()
             };
             for (deck, _) in &decks {
                 let res = adapter.run_deck(deck, &work_dir, &ropts, req.cancel.as_ref())?;
@@ -975,6 +1421,15 @@ impl SimulationBus {
                 if sp.is_none() && res.sp.is_some() {
                     sp = res.sp;
                     sp_json_path = res.sp_json_path;
+                }
+                if hb_json_path.is_none() && res.hb_json_path.is_some() {
+                    hb_json_path = res.hb_json_path;
+                }
+                if pss_json_path.is_none() && res.pss_json_path.is_some() {
+                    pss_json_path = res.pss_json_path;
+                }
+                if sweep_json_path.is_none() && res.sweep_json_path.is_some() {
+                    sweep_json_path = res.sweep_json_path;
                 }
                 if let Some(p) = res.raw_path {
                     raw_paths.push(p);
@@ -991,6 +1446,7 @@ impl SimulationBus {
         dataset
             .metadata
             .insert("decks".to_owned(), decks.len().to_string());
+        dataset.metadata.extend(pdk_metadata);
         let op_devices = extract_op_device_metrics(&sim_db, symbols, &op_nodes);
         let netlist_paths: Vec<PathBuf> = decks.iter().map(|(p, _)| p.clone()).collect();
         let netlist_sha256 = if decks.len() == 1 {
@@ -1011,6 +1467,9 @@ impl SimulationBus {
             raw_path: raw_paths.first().cloned(),
             raw_paths,
             sp_json_path,
+            hb_json_path,
+            pss_json_path,
+            sweep_json_path,
             em_artifacts,
             dataset,
             sp,
@@ -1067,10 +1526,19 @@ impl SimulationBus {
                 "adjoint requires a non-empty --target".to_owned(),
             ));
         }
-        match parse_rf_target(target) {
-            Some(ij) if req.with_em => self.run_chained_em_adjoint(db, symbols, req, ij),
+        if let Some((metric_key, peak_spec)) = parse_hb_adjoint_target(target) {
+            return self.run_hb_adjoint(db, symbols, req, &metric_key, peak_spec.as_deref());
+        }
+        match parse_rf_adjoint_target(target) {
+            Some(rf_target) if req.with_em || !req.adjoint_params.is_empty() => {
+                if req.em_params_files.is_empty() {
+                    self.run_sp_param_adjoint(db, symbols, req, rf_target)
+                } else {
+                    self.run_chained_em_adjoint(db, symbols, req, rf_target)
+                }
+            }
             Some(_) => Err(SchemError::InvalidOp(format!(
-                "RF target `{target}` requires `--with-em` and at least one `--em-params refdes=params.json`"
+                "RF target `{target}` requires `--with-em --em-params REFDES=params.json` or `--adjoint-params DEV.PARAM`"
             ))),
             None => self.run_dc_adjoint(db, symbols, req),
         }
@@ -1091,6 +1559,7 @@ impl SimulationBus {
             em_resolved_files: touch_files,
             em_subckt_names: BTreeMap::new(),
             extra_includes: include_strings(&req.extra_includes)?,
+            force_rf_ports: false,
         })
     }
 
@@ -1137,7 +1606,7 @@ impl SimulationBus {
         let net = generate_netlist(&dc_db, symbols, &opts)?;
         let deck = work_dir.join(format!("{}_adjoint_op.sp", sanitize_ident(&db.name)));
         write_atomic(&deck, net.text.as_bytes())?;
-        let osdi = resolve_osdi(
+        let (osdi, _, _) = resolve_osdi(
             db,
             req.pdk_override,
             req.corner,
@@ -1166,6 +1635,195 @@ impl SimulationBus {
             netlist_path: Some(deck),
             num_ports: 0,
             frequencies_hz: Vec::new(),
+            sp_param_gradients: BTreeMap::new(),
+            hb_adjoint: None,
+        })
+    }
+
+    fn prepare_adjoint_em(
+        &self,
+        db: &SchematicDb,
+        req: &AdjointRequest,
+    ) -> SchemResult<(Vec<EmBlockArtifact>, BTreeMap<String, String>)> {
+        if !req.with_em {
+            return Ok((Vec::new(), BTreeMap::new()));
+        }
+        let blocks = collect_em_blocks(db, None)?;
+        if blocks.is_empty() {
+            return Ok((Vec::new(), BTreeMap::new()));
+        }
+        let adapter = RustEmsAdapter::discover(em_cache_config(
+            &req.cache_dir,
+            req.workspace_root.as_ref(),
+            req.sheet_dir.as_ref(),
+            &req.device,
+            req.threads,
+            req.timeout_secs,
+        ))?;
+        let arts = extract_blocks(&adapter, &blocks, false, false)?;
+        let touch = arts
+            .iter()
+            .map(|a| {
+                (
+                    a.refdes.clone(),
+                    a.touchstone_path.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        Ok((arts, touch))
+    }
+
+    fn run_sp_param_adjoint(
+        &self,
+        db: &SchematicDb,
+        symbols: &SymbolLibrary,
+        req: &AdjointRequest,
+        rf_target: RfAdjointTarget,
+    ) -> SchemResult<AdjointChainReport> {
+        let work_dir = canonical_dir(&req.work_dir)?;
+        let (em_artifacts, touch) = self.prepare_adjoint_em(db, req)?;
+        let mut sp_db = with_analyses(db, |k| k == AnalysisKind::Sp);
+        if sp_db.analyses.is_empty() {
+            return Err(SchemError::InvalidOp(
+                "`.sp` adjoint requires an enabled `.sp` analysis on the sheet (or `--em-params`)"
+                    .to_owned(),
+            ));
+        }
+        if matches!(rf_target, RfAdjointTarget::NfDb) {
+            let updated: Vec<AnalysisRec> = sp_db
+                .analyses
+                .iter()
+                .map(|(_, a)| {
+                    let mut rec = a.clone();
+                    rec.config
+                        .insert("noise".to_owned(), serde_json::Value::Bool(true));
+                    rec
+                })
+                .collect();
+            for rec in updated {
+                sp_db.upsert_analysis(rec);
+            }
+        }
+        let mut opts = self.adjoint_base_options(req, touch)?;
+        opts.force_rf_ports = true;
+        let net = generate_netlist(&sp_db, symbols, &opts)?;
+        let deck = work_dir.join(format!("{}_adjoint_sp.sp", sanitize_ident(&db.name)));
+        write_atomic(&deck, net.text.as_bytes())?;
+        let (osdi, _, _) = resolve_osdi(
+            db,
+            req.pdk_override,
+            req.corner,
+            req.include_pdk_libs,
+            &req.osdi_paths,
+        );
+        let spice = RustSpiceAdapter::discover()?;
+        let ropts = RustSpiceRunOptions {
+            device: req.device.clone(),
+            threads: req.threads,
+            osdi_paths: osdi,
+            sp_adjoint: true,
+            adjoint_params: req.adjoint_params.clone(),
+            corner: req.corner,
+            pdk_override: req.pdk_override,
+            include_pdk_libs: req.include_pdk_libs,
+            timeout_secs: req.timeout_secs,
+            ..RustSpiceRunOptions::default()
+        };
+        let res = spice.run_deck(&deck, &work_dir, &ropts, None)?;
+        let sp = res.sp.ok_or_else(|| {
+            SchemError::SimFailed("RustSpice produced no `.sp` result".to_owned())
+        })?;
+        let metric_name = sp_metric_adjoint_key(rf_target).ok_or_else(|| {
+            SchemError::InvalidOp(format!(
+                "circuit-parameter `.sp` adjoint does not yet expose `{}` (use `s11_db`/`s21_db`/`s12_db`/`s22_db`/`rollett_k`/`mag_msg_db`/`nf_db`)",
+                req.target.trim()
+            ))
+        })?;
+        let mut sp_param_gradients: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        if let Some(ma) = &sp.metric_adjoints {
+            for row in &ma.frequencies {
+                if let Some(entry) = row.metrics.get(metric_name) {
+                    for (k, &v) in &entry.d_phi_dp {
+                        sp_param_gradients.entry(k.clone()).or_default().push(v);
+                    }
+                }
+            }
+        }
+        Ok(AdjointChainReport {
+            target: req.target.trim().to_owned(),
+            mode: "sp_param".to_owned(),
+            dc_gradients: Vec::new(),
+            chained_em_gradients: Vec::new(),
+            em_artifacts,
+            netlist_path: Some(deck),
+            num_ports: sp.num_ports,
+            frequencies_hz: sp.frequencies,
+            sp_param_gradients,
+            hb_adjoint: None,
+        })
+    }
+
+    fn run_hb_adjoint(
+        &self,
+        db: &SchematicDb,
+        symbols: &SymbolLibrary,
+        req: &AdjointRequest,
+        metric_key: &str,
+        peak_spec: Option<&str>,
+    ) -> SchemResult<AdjointChainReport> {
+        let work_dir = canonical_dir(&req.work_dir)?;
+        let (em_artifacts, touch) = self.prepare_adjoint_em(db, req)?;
+        let hb_db = with_analyses(db, |k| k == AnalysisKind::Hb);
+        if hb_db.analyses.is_empty() {
+            return Err(SchemError::InvalidOp(
+                "`.hb` adjoint requires an enabled `.hb` analysis on the sheet".to_owned(),
+            ));
+        }
+        let mut opts = self.adjoint_base_options(req, touch)?;
+        opts.force_rf_ports = true;
+        let net = generate_netlist(&hb_db, symbols, &opts)?;
+        let deck = work_dir.join(format!("{}_adjoint_hb.sp", sanitize_ident(&db.name)));
+        write_atomic(&deck, net.text.as_bytes())?;
+        let (osdi, _, _) = resolve_osdi(
+            db,
+            req.pdk_override,
+            req.corner,
+            req.include_pdk_libs,
+            &req.osdi_paths,
+        );
+        let spice = RustSpiceAdapter::discover()?;
+        let base_metric = metric_key
+            .split(':')
+            .next()
+            .unwrap_or(metric_key)
+            .to_owned();
+        let ropts = RustSpiceRunOptions {
+            device: req.device.clone(),
+            threads: req.threads,
+            osdi_paths: osdi,
+            hb_adjoint: true,
+            hb_adjoint_metrics: vec![base_metric],
+            hb_adjoint_peaks: peak_spec.map(|s| vec![s.to_owned()]).unwrap_or_default(),
+            adjoint_params: req.adjoint_params.clone(),
+            hb_gmres_threshold: req.hb_gmres_threshold,
+            corner: req.corner,
+            pdk_override: req.pdk_override,
+            include_pdk_libs: req.include_pdk_libs,
+            timeout_secs: req.timeout_secs,
+            ..RustSpiceRunOptions::default()
+        };
+        let res = spice.run_deck(&deck, &work_dir, &ropts, None)?;
+        Ok(AdjointChainReport {
+            target: metric_key.to_owned(),
+            mode: "hb".to_owned(),
+            dc_gradients: Vec::new(),
+            chained_em_gradients: Vec::new(),
+            em_artifacts,
+            netlist_path: Some(deck),
+            num_ports: 0,
+            frequencies_hz: Vec::new(),
+            sp_param_gradients: BTreeMap::new(),
+            hb_adjoint: res.hb_adjoint,
         })
     }
 
@@ -1174,7 +1832,7 @@ impl SimulationBus {
         db: &SchematicDb,
         symbols: &SymbolLibrary,
         req: &AdjointRequest,
-        (ti, tj): (usize, usize),
+        rf_target: RfAdjointTarget,
     ) -> SchemResult<AdjointChainReport> {
         if req.em_params_files.is_empty() {
             return Err(SchemError::InvalidOp(
@@ -1287,6 +1945,9 @@ impl SimulationBus {
             "sweep".to_owned(),
             serde_json::Value::String("lin".to_owned()),
         );
+        if matches!(rf_target, RfAdjointTarget::NfDb) {
+            config.insert("noise".to_owned(), serde_json::Value::Bool(true));
+        }
         sp_db.upsert_analysis(AnalysisRec {
             id: "__adjoint_sp".to_owned(),
             kind: AnalysisKind::Sp,
@@ -1306,7 +1967,7 @@ impl SimulationBus {
         let net = generate_netlist(&sp_db, symbols, &opts)?;
         let deck = work_dir.join(format!("{}_adjoint_sp.sp", sanitize_ident(&db.name)));
         write_atomic(&deck, net.text.as_bytes())?;
-        let osdi = resolve_osdi(
+        let (osdi, _, _) = resolve_osdi(
             db,
             req.pdk_override,
             req.corner,
@@ -1319,10 +1980,12 @@ impl SimulationBus {
             threads: req.threads,
             osdi_paths: osdi,
             sp_adjoint: true,
+            adjoint_params: req.adjoint_params.clone(),
             corner: req.corner,
             pdk_override: req.pdk_override,
             include_pdk_libs: req.include_pdk_libs,
             timeout_secs: req.timeout_secs,
+            ..RustSpiceRunOptions::default()
         };
         let res = spice.run_deck(&deck, &work_dir, &ropts, None)?;
         let sp = res.sp.ok_or_else(|| {
@@ -1332,10 +1995,39 @@ impl SimulationBus {
             )
         })?;
         let n = sp.num_ports;
-        if n == 0 || ti > n || tj > n {
-            return Err(SchemError::InvalidOp(format!(
-                "target S{ti}{tj} is out of range for a {n}-port circuit"
-            )));
+        match rf_target {
+            RfAdjointTarget::SParam { i, j, .. } if n == 0 || i > n || j > n => {
+                return Err(SchemError::InvalidOp(format!(
+                    "target S{i}{j} is out of range for a {n}-port circuit"
+                )));
+            }
+            RfAdjointTarget::RollettK
+            | RfAdjointTarget::Mu1
+            | RfAdjointTarget::Mu2
+            | RfAdjointTarget::MsgDb
+            | RfAdjointTarget::MagMsgDb
+                if n < 2 =>
+            {
+                return Err(SchemError::InvalidOp(format!(
+                    "target `{}` requires at least 2 ports, got {n}",
+                    req.target.trim()
+                )));
+            }
+            RfAdjointTarget::MixedMode { .. } if n < 4 => {
+                return Err(SchemError::InvalidOp(format!(
+                    "target `{}` requires at least 4 ports, got {n}",
+                    req.target.trim()
+                )));
+            }
+            RfAdjointTarget::CmrrDb | RfAdjointTarget::ImbAmpDb | RfAdjointTarget::ImbPhaseDeg
+                if n < 3 =>
+            {
+                return Err(SchemError::InvalidOp(format!(
+                    "target `{}` requires at least 3 ports, got {n}",
+                    req.target.trim()
+                )));
+            }
+            _ => {}
         }
         if sp.frequencies.len() != n_f || sp.em_adjoints.len() != n_f {
             return Err(SchemError::SimFailed(format!(
@@ -1348,13 +2040,6 @@ impl SimulationBus {
             sp.s_matrices[fi]
                 .get(r * n + c)
                 .map_or(Complex64::new(0.0, 0.0), |&(re, im)| Complex64::new(re, im))
-        };
-        let db_grad = |s: Complex64, ds: Complex64| -> f64 {
-            if s.norm() > 0.0 {
-                DB_PER_NEPER * (ds / s).re
-            } else {
-                0.0
-            }
         };
         let mut chained = Vec::new();
         for a in &adjoints {
@@ -1391,6 +2076,10 @@ impl SimulationBus {
                                 .sum::<Complex64>()
                         })
                         .collect();
+                    let s_mat: Vec<Complex64> = sp.s_matrices[fi]
+                        .iter()
+                        .map(|&(re, im)| Complex64::new(re, im))
+                        .collect();
                     let s11 = s_at(fi, 0, 0);
                     let ds11 = ds[0];
                     let (s21, ds21) = if n >= 2 {
@@ -1398,8 +2087,38 @@ impl SimulationBus {
                     } else {
                         (Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0))
                     };
-                    let st = s_at(fi, ti - 1, tj - 1);
-                    let dst = ds[(ti - 1) * n + (tj - 1)];
+                    let (t_val, dt_dp, dt_db_dp, units) =
+                        if matches!(rf_target, RfAdjointTarget::NfDb) {
+                            let entry = sp
+                                .metric_adjoints
+                                .as_ref()
+                                .and_then(|ma| ma.frequencies.get(fi))
+                                .and_then(|row| row.metrics.get("nf_db"))
+                                .ok_or_else(|| {
+                                    SchemError::SimFailed(
+                                        "RustSpice --sp-adjoint returned no `nf_db` entry"
+                                            .to_owned(),
+                                    )
+                                })?;
+                            let blk = entry
+                                .d_phi_dy
+                                .iter()
+                                .find(|b| b.name.eq_ignore_ascii_case(&card))
+                                .ok_or_else(|| {
+                                    SchemError::SimFailed(format!(
+                                        "RustSpice `nf_db` adjoint missing block `{card}`"
+                                    ))
+                                })?;
+                            let g: f64 = blk
+                                .d_phi_dy
+                                .iter()
+                                .zip(&dy)
+                                .map(|(&(gre, gim), d)| gre * d.re + gim * d.im)
+                                .sum();
+                            (entry.value, g, Some(g), "dB")
+                        } else {
+                            eval_rf_target_adjoint(rf_target, n, &s_mat, &ds)?
+                        };
                     chained.push(ChainedEmGradient {
                         em_block: a.refdes.clone(),
                         param_name: g.param_name.clone(),
@@ -1411,8 +2130,24 @@ impl SimulationBus {
                         s11: (s11.re, s11.im),
                         s21: (s21.re, s21.im),
                         ds_dp: ds.iter().map(|c| (c.re, c.im)).collect(),
-                        d_target_db_dp: Some(db_grad(st, dst)),
+                        d_target_db_dp: dt_db_dp,
+                        target_value: Some(t_val),
+                        d_target_dp: Some(dt_dp),
+                        target_units: Some(units.to_owned()),
                     });
+                }
+            }
+        }
+        let mut sp_param_gradients: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        if !req.adjoint_params.is_empty()
+            && let Some(metric_name) = sp_metric_adjoint_key(rf_target)
+            && let Some(ma) = &sp.metric_adjoints
+        {
+            for row in &ma.frequencies {
+                if let Some(entry) = row.metrics.get(metric_name) {
+                    for (k, &v) in &entry.d_phi_dp {
+                        sp_param_gradients.entry(k.clone()).or_default().push(v);
+                    }
                 }
             }
         }
@@ -1425,7 +2160,22 @@ impl SimulationBus {
             netlist_path: Some(deck),
             num_ports: n,
             frequencies_hz: sp.frequencies.clone(),
+            sp_param_gradients,
+            hb_adjoint: None,
         })
+    }
+}
+
+fn sp_metric_adjoint_key(target: RfAdjointTarget) -> Option<&'static str> {
+    match target {
+        RfAdjointTarget::SParam { i: 1, j: 1, .. } => Some("s11_db"),
+        RfAdjointTarget::SParam { i: 1, j: 2, .. } => Some("s12_db"),
+        RfAdjointTarget::SParam { i: 2, j: 1, .. } => Some("s21_db"),
+        RfAdjointTarget::SParam { i: 2, j: 2, .. } => Some("s22_db"),
+        RfAdjointTarget::RollettK => Some("rollett_k"),
+        RfAdjointTarget::MagMsgDb => Some("mag_msg_db"),
+        RfAdjointTarget::NfDb => Some("nf_db"),
+        _ => None,
     }
 }
 
@@ -1442,6 +2192,184 @@ mod tests {
         assert_eq!(parse_rf_target("v(out)"), None);
         assert_eq!(parse_rf_target("out"), None);
         assert_eq!(parse_rf_target("s0"), None);
+        assert_eq!(
+            parse_rf_adjoint_target("rollett_k"),
+            Some(RfAdjointTarget::RollettK)
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("k_factor()"),
+            Some(RfAdjointTarget::RollettK)
+        );
+        assert_eq!(parse_rf_adjoint_target("k"), None);
+        assert_eq!(parse_rf_adjoint_target("mu_1"), Some(RfAdjointTarget::Mu1));
+        assert_eq!(parse_rf_adjoint_target("mu_2"), Some(RfAdjointTarget::Mu2));
+        assert_eq!(
+            parse_rf_adjoint_target("msg_db"),
+            Some(RfAdjointTarget::MsgDb)
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("mag_msg_db"),
+            Some(RfAdjointTarget::MagMsgDb)
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("gmax_db"),
+            Some(RfAdjointTarget::MagMsgDb)
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("cmrr_db"),
+            Some(RfAdjointTarget::CmrrDb)
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("imb_amp_db"),
+            Some(RfAdjointTarget::ImbAmpDb)
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("imb_phase_deg"),
+            Some(RfAdjointTarget::ImbPhaseDeg)
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("db(sdd21)"),
+            Some(RfAdjointTarget::MixedMode {
+                kind: MixedModeKind::Sdd,
+                i: 2,
+                j: 1,
+                in_db: true,
+            })
+        );
+        assert_eq!(
+            parse_rf_adjoint_target("scd(2,1)"),
+            Some(RfAdjointTarget::MixedMode {
+                kind: MixedModeKind::Scd,
+                i: 2,
+                j: 1,
+                in_db: false,
+            })
+        );
+    }
+
+    #[test]
+    fn rf_target_adjoints_match_central_fd() {
+        let h = 1e-6;
+        // 2-port stable (K > 1) and potentially unstable (K < 1) matrices.
+        let cases_2p: &[(&str, [Complex64; 4])] = &[
+            (
+                "stable",
+                [
+                    Complex64::new(0.25, -0.30),
+                    Complex64::new(0.05, 0.08),
+                    Complex64::new(2.10, -1.40),
+                    Complex64::new(-0.18, 0.22),
+                ],
+            ),
+            (
+                "unstable",
+                [
+                    Complex64::new(0.65, -0.40),
+                    Complex64::new(0.18, 0.12),
+                    Complex64::new(2.80, -0.90),
+                    Complex64::new(-0.55, 0.35),
+                ],
+            ),
+        ];
+        let ds2 = [
+            Complex64::new(0.13, -0.27),
+            Complex64::new(-0.04, 0.09),
+            Complex64::new(0.31, 0.17),
+            Complex64::new(-0.22, -0.08),
+        ];
+        for (label, s0) in cases_2p {
+            let sp: Vec<Complex64> = s0.iter().zip(&ds2).map(|(a, b)| a + b * h).collect();
+            let sm: Vec<Complex64> = s0.iter().zip(&ds2).map(|(a, b)| a - b * h).collect();
+            let z = [Complex64::new(0.0, 0.0); 4];
+            for target in [
+                RfAdjointTarget::SParam {
+                    i: 2,
+                    j: 1,
+                    in_db: true,
+                },
+                RfAdjointTarget::SParam {
+                    i: 1,
+                    j: 1,
+                    in_db: false,
+                },
+                RfAdjointTarget::RollettK,
+                RfAdjointTarget::Mu1,
+                RfAdjointTarget::Mu2,
+                RfAdjointTarget::MsgDb,
+                RfAdjointTarget::MagMsgDb,
+            ] {
+                let (_, g, _, _) = eval_rf_target_adjoint(target, 2, s0, &ds2).expect(label);
+                let (vp, _, _, _) = eval_rf_target_adjoint(target, 2, &sp, &z).expect(label);
+                let (vm, _, _, _) = eval_rf_target_adjoint(target, 2, &sm, &z).expect(label);
+                let fd = (vp - vm) / (2.0 * h);
+                let rel = (g - fd).abs() / fd.abs().max(1.0);
+                assert!(
+                    rel <= 1e-8,
+                    "{label} {target:?}: adj={g:.12e} fd={fd:.12e} rel={rel:.3e}"
+                );
+            }
+        }
+        // 4-port slightly imbalanced balun/differential matrix.
+        let mut s4 = [Complex64::new(0.0, 0.0); 16];
+        let mut ds4 = [Complex64::new(0.0, 0.0); 16];
+        for idx in 0..16 {
+            let r = idx / 4;
+            let c = idx % 4;
+            let sign = if (r == 3) ^ (c == 1) { -1.0 } else { 1.0 };
+            s4[idx] = Complex64::new(
+                sign * (0.12 + 0.03 * (idx as f64)),
+                0.07 - 0.02 * (r as f64),
+            );
+            ds4[idx] = Complex64::new(0.05 * ((idx % 5) as f64 - 2.0), -0.04 * ((idx % 3) as f64));
+        }
+        let sp: Vec<Complex64> = s4.iter().zip(&ds4).map(|(a, b)| a + b * h).collect();
+        let sm: Vec<Complex64> = s4.iter().zip(&ds4).map(|(a, b)| a - b * h).collect();
+        let z4 = [Complex64::new(0.0, 0.0); 16];
+        for target in [
+            RfAdjointTarget::MixedMode {
+                kind: MixedModeKind::Sdd,
+                i: 2,
+                j: 1,
+                in_db: true,
+            },
+            RfAdjointTarget::MixedMode {
+                kind: MixedModeKind::Sdd,
+                i: 1,
+                j: 1,
+                in_db: false,
+            },
+            RfAdjointTarget::MixedMode {
+                kind: MixedModeKind::Scc,
+                i: 2,
+                j: 1,
+                in_db: true,
+            },
+            RfAdjointTarget::MixedMode {
+                kind: MixedModeKind::Sdc,
+                i: 2,
+                j: 1,
+                in_db: true,
+            },
+            RfAdjointTarget::MixedMode {
+                kind: MixedModeKind::Scd,
+                i: 2,
+                j: 1,
+                in_db: true,
+            },
+            RfAdjointTarget::CmrrDb,
+            RfAdjointTarget::ImbAmpDb,
+            RfAdjointTarget::ImbPhaseDeg,
+        ] {
+            let (_, g, _, _) = eval_rf_target_adjoint(target, 4, &s4, &ds4).expect("4p");
+            let (vp, _, _, _) = eval_rf_target_adjoint(target, 4, &sp, &z4).expect("4p");
+            let (vm, _, _, _) = eval_rf_target_adjoint(target, 4, &sm, &z4).expect("4p");
+            let fd = (vp - vm) / (2.0 * h);
+            let rel = (g - fd).abs() / fd.abs().max(1.0);
+            assert!(
+                rel <= 1e-8,
+                "4p {target:?}: adj={g:.12e} fd={fd:.12e} rel={rel:.3e}"
+            );
+        }
     }
 
     #[test]

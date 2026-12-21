@@ -41,7 +41,7 @@ use crate::state::WorkbenchState;
 use crate::theme::UiPalette;
 
 /// Every plot mode, in selector order.
-pub const PLOT_KINDS: [PlotKind; 8] = [
+pub const PLOT_KINDS: [PlotKind; 13] = [
     PlotKind::Mixed,
     PlotKind::Waveform,
     PlotKind::Bode,
@@ -50,6 +50,11 @@ pub const PLOT_KINDS: [PlotKind; 8] = [
     PlotKind::Eye,
     PlotKind::Sweep,
     PlotKind::Histogram,
+    PlotKind::LoadPullSmith,
+    PlotKind::StabilityCircles,
+    PlotKind::DynamicLoadLine,
+    PlotKind::PaPowerSweep,
+    PlotKind::Polar,
 ];
 
 /// Publication export size (pixels) used by `Export SVG... / PDF...`.
@@ -361,8 +366,10 @@ impl PlotPanelState {
     /// (time-domain probes such as `v(rfout)` do not exist on an `.sp` sweep).
     #[must_use]
     pub fn effective_expressions(&self, ds: &SimDataset) -> Vec<String> {
-        if matches!(self.active_kind, PlotKind::Smith | PlotKind::Bode)
-            && !self.expressions.iter().any(|e| is_sparam_expr(e))
+        if matches!(
+            self.active_kind,
+            PlotKind::Smith | PlotKind::Bode | PlotKind::StabilityCircles | PlotKind::Polar
+        ) && !self.expressions.iter().any(|e| is_sparam_expr(e))
         {
             let index = self
                 .selected_plot
@@ -809,7 +816,12 @@ pub fn y_caption(spec: &PlotSpec) -> Option<String> {
         PlotKind::Fft => Some("Spectrum (dB)".to_owned()),
         PlotKind::Eye => Some(caption(&spec.y_label, first_unit)),
         PlotKind::Histogram => Some("Samples".to_owned()),
-        PlotKind::Smith => None,
+        PlotKind::Smith
+        | PlotKind::LoadPullSmith
+        | PlotKind::StabilityCircles
+        | PlotKind::Polar => None,
+        PlotKind::DynamicLoadLine => Some(caption(&spec.y_label, first_unit)),
+        PlotKind::PaPowerSweep => Some("Pout / Gain / PAE".to_owned()),
     }
 }
 
@@ -2097,7 +2109,7 @@ fn draw_controls(ui: &mut Ui, plot: &mut PlotPanelState, state: &WorkbenchState,
             ui.add(egui::DragValue::new(x2).speed(speed));
         }
         match plot.active_kind {
-            PlotKind::Smith => {
+            PlotKind::Smith | PlotKind::LoadPullSmith | PlotKind::StabilityCircles => {
                 ui.toggle_value(&mut plot.show_admittance_grid, "Admittance grid");
             }
             PlotKind::Eye => {
@@ -2150,7 +2162,13 @@ fn draw_controls(ui: &mut Ui, plot: &mut PlotPanelState, state: &WorkbenchState,
                     });
                 }
             }
-            PlotKind::Waveform | PlotKind::Bode | PlotKind::Fft | PlotKind::Sweep => {}
+            PlotKind::Waveform
+            | PlotKind::Bode
+            | PlotKind::Fft
+            | PlotKind::Sweep
+            | PlotKind::DynamicLoadLine
+            | PlotKind::PaPowerSweep
+            | PlotKind::Polar => {}
         }
         ui.separator();
         if ui
@@ -2240,6 +2258,74 @@ fn x_range(spec: &PlotSpec) -> Option<(f64, f64)> {
         .iter()
         .filter_map(|s| Some((*s.x.first()?, *s.x.last()?)))
         .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+}
+
+fn draw_rf_scene(
+    painter: &egui::Painter,
+    rect: Rect,
+    spec: &PlotSpec,
+    plot: &mut PlotPanelState,
+    state: &WorkbenchState,
+) -> Readout {
+    use rustschem_render::{MixedPrimitive as P, Rgba8, TextAlign, paint_rf_scene};
+    let sx = rect.width() / spec.width_px as f32;
+    let sy = rect.height() / spec.height_px as f32;
+    let color = |Rgba8([r, g, b, a])| Color32::from_rgba_unmultiplied(r, g, b, a);
+    if let Err(e) = paint_rf_scene(spec, &state.theme.render_theme(), |scale, clip, shape| {
+        let scale = scale as f32;
+        let pos = |[x, y]: [f64; 2]| rect.min + Vec2::new(x as f32 * sx, y as f32 * sy) * scale;
+        let area = |[x, y, u, v]: [f64; 4]| Rect::from_min_max(pos([x, y]), pos([u, v]));
+        let p = painter.with_clip_rect(clip.map_or(rect, area));
+        let size = |n: f64| n as f32 * scale * sy;
+        match shape {
+            P::Path(points, ink, w, dash) => {
+                let line: Vec<_> = points.iter().copied().map(pos).collect();
+                let stroke = Stroke::new(size(w).max(0.7), color(ink));
+                if dash.is_empty() {
+                    p.add(Shape::line(line, stroke));
+                } else {
+                    p.extend(Shape::dashed_line(
+                        &line,
+                        stroke,
+                        size(dash[0]),
+                        size(dash[1]),
+                    ));
+                }
+            }
+            P::Rect(r, ink) => {
+                p.rect_filled(area(r), 0., color(ink));
+            }
+            P::Text(xy, text, pt, ink, align) => {
+                let anchor = match align {
+                    TextAlign::Left => Align2::LEFT_CENTER,
+                    TextAlign::Center => Align2::CENTER_CENTER,
+                    TextAlign::Right => Align2::RIGHT_CENTER,
+                };
+                p.text(
+                    pos(xy) - Vec2::new(0., size(pt) * 0.32),
+                    anchor,
+                    text,
+                    FontId::proportional(size(pt)),
+                    color(ink),
+                );
+            }
+            P::Circle(xy, r, ink, w, filled) => {
+                p.circle(
+                    pos(xy),
+                    size(r),
+                    if filled {
+                        color(ink)
+                    } else {
+                        Color32::TRANSPARENT
+                    },
+                    Stroke::new(size(w), color(ink)),
+                );
+            }
+        }
+    }) {
+        plot.last_error = Some(e.to_string());
+    }
+    vec![("mode".to_owned(), spec.kind.as_str().to_owned())]
 }
 
 fn draw_mixed(
@@ -2413,13 +2499,13 @@ pub fn draw_plot_panel(ui: &mut Ui, plot: &mut PlotPanelState, state: &mut Workb
     if !resp.hovered() {
         plot.hover_readout = None;
     }
-    let empty = spec.real_series.is_empty() && spec.complex_series.is_empty();
+    let empty = spec.real_series.is_empty() && spec.complex_series.is_empty() && spec.rf.is_none();
     // Header strip: title plus the Y quantity, outside the frame so it never sits on a trace.
     let header = match y_caption(&spec).filter(|_| !empty) {
         Some(c) => format!("{}  \u{b7}  {c}", spec.title),
         None => spec.title.clone(),
     };
-    if spec.kind != PlotKind::Mixed || empty {
+    if (spec.kind != PlotKind::Mixed && !spec.kind.is_rf_special()) || empty {
         painter.text(
             rect.left_top() + Vec2::new(8.0, 4.0),
             Align2::LEFT_TOP,
@@ -2458,6 +2544,11 @@ pub fn draw_plot_panel(ui: &mut Ui, plot: &mut PlotPanelState, state: &mut Workb
             PlotKind::Fft => draw_fft(&painter, &resp, rect, &spec, plot, ink),
             PlotKind::Eye => draw_eye(&painter, rect, &spec, ink),
             PlotKind::Histogram => draw_histogram(&painter, rect, &spec, ink),
+            PlotKind::LoadPullSmith
+            | PlotKind::StabilityCircles
+            | PlotKind::DynamicLoadLine
+            | PlotKind::PaPowerSweep
+            | PlotKind::Polar => draw_rf_scene(&painter, rect, &spec, plot, state),
         }
     };
 

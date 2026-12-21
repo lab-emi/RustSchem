@@ -105,6 +105,11 @@ pub struct EmBlockSpec {
     /// Optional frequency point count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub points: Option<usize>,
+    /// Optional explicit CDL/LVS master (subcircuit) name for this EM block (e.g. `em_L_d`).
+    /// When absent the CDL netlister derives a deterministic unique master from the EM source
+    /// identity, so distinct GDS blocks never collapse onto one LVS master.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdl_master: Option<String>,
 }
 
 impl EmBlockSpec {

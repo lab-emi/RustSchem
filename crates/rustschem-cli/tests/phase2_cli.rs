@@ -501,6 +501,7 @@ fn spiral(r: &str, p1: &str, p2: &str, l_nom: &str) -> InstanceRec {
         f_start_ghz: Some(1.0),
         f_stop_ghz: Some(60.0),
         points: Some(119),
+        cdl_master: None,
     });
     inst
 }

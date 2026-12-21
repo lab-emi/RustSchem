@@ -31,11 +31,21 @@ pub fn symbols() -> Vec<SymbolDoc> {
         tline(),
         balun(),
         coupler(),
+        coupler_90_ideal(),
+        wilkinson_ideal(),
+        dc_block(),
+        rf_choke(),
+        bias_tee(),
+        harmonic_tuner(),
+        ideal_xfmr(),
         em_spiral_ind(),
+        em_ind_ct(),
         em_xfmr(),
+        em_xfmr_ct(),
         em_bondwire(),
         em_pcb_block(),
         build_snp_nport(2),
+        build_em_nport(2),
     ]
 }
 
@@ -76,8 +86,15 @@ fn rf_port() -> SymbolDoc {
         "pwr_dbm",
         "-30",
         Some("dBm"),
-        "Large-signal available power",
+        "Large-signal available power (drives the port only when set on the instance)",
     )
+    .hidden(
+        "vdc",
+        "0",
+        Some("V"),
+        "DC bias of the Thevenin port source (non-.sp decks)",
+    )
+    .hidden("phase", "0", Some("deg"), "Large-signal drive phase")
     .netlist(
         "V{refdes} {P} {N} DC 0 AC 1 portnum {num} z0 {z0}",
         "{refdes} ({P} {N}) port num={num} r={z0} type=sine freq={freq} dbm={pwr_dbm}",
@@ -148,6 +165,7 @@ fn balun() -> SymbolDoc {
     .pin("P3", 3, -1, InOut)
     .pin("REF", 0, -3, Passive)
     .param("z0", "50", Some("Ω"), "Unbalanced reference impedance")
+    .hidden("n", "1.4142135623730951", None, "Turns ratio V_diff / V_in")
     .hidden(
         "model",
         "balun_ideal",
@@ -155,7 +173,7 @@ fn balun() -> SymbolDoc {
         "Subcircuit / S-parameter model",
     )
     .netlist(
-        "X{refdes} {P1} {P2} {P3} {REF} {model}",
+        "X{refdes} {P1} {P2} {P3} {REF} {model} n={n}",
         "{refdes} ({P1} {P2} {P3} {REF}) {model}",
         "X{refdes} {P1} {P2} {P3} {REF} {model}",
     )
@@ -252,6 +270,45 @@ fn em_spiral_ind() -> SymbolDoc {
     .build()
 }
 
+/// Symmetric center-tapped EM spiral (`P1`, `P2`, center tap `CT`). The EM macromodel is
+/// referenced to the sheet ground (see the netlister's EM reference-net rule).
+fn em_ind_ct() -> SymbolDoc {
+    let mut art = ind_art();
+    art.push(line((0, 0), (-100, 0), Device));
+    art.push(rect((-60, -125), (60, 125), false, EmAccent));
+    art.push(idx((62, 160), "P1"));
+    art.push(idx((62, -160), "P2"));
+    art.push(idx((-62, 30), "CT"));
+    SymbolBuilder::new(
+        "rf_ems:em_ind_ct",
+        "rf_ems/em",
+        "EM-backed center-tapped spiral inductor (3-port)",
+        "L",
+    )
+    .variant("default", TWO_TERM_BBOX, art)
+    .pin("P1", 0, 2, Passive)
+    .pin("P2", 0, -2, Passive)
+    .pin("CT", -1, 0, Passive)
+    .param(
+        "l_nom",
+        "1n",
+        Some("H"),
+        "Nominal P1-P2 differential inductance before EM extraction",
+    )
+    .hidden(
+        "model",
+        "em_ind_ct",
+        None,
+        "Extracted S-parameter / subcircuit model",
+    )
+    .netlist(
+        "X{refdes} {P1} {P2} {CT} {model}",
+        "{refdes} ({P1} {P2} {CT}) {model}",
+        "X{refdes} {P1} {P2} {CT} {model}",
+    )
+    .build()
+}
+
 fn em_xfmr() -> SymbolDoc {
     let mut art = xfmr_art();
     art.push(rect((-165, -125), (165, 125), false, EmAccent));
@@ -283,6 +340,58 @@ fn em_xfmr() -> SymbolDoc {
             "X{refdes} {P1} {P2} {P3} {P4} {model}",
         )
         .build()
+}
+
+/// Center-tapped EM transformer / balun: primary `P1`/`P2` with tap `CTP`, secondary `P3`/`P4`
+/// with tap `CTS`. Variant `ct6` (default) is the 6-port form; `ct5` omits `CTS` (5-port balun
+/// with a single, primary-side tap). Templates use `{pins}` so both forms netlist exactly.
+fn em_xfmr_ct() -> SymbolDoc {
+    let base = || {
+        let mut art = xfmr_art();
+        art.push(line((-100, 0), (-200, 0), Device));
+        art.push(rect((-165, -125), (165, 125), false, EmAccent));
+        art.push(idx((-45, 165), "P1"));
+        art.push(idx((-45, -165), "P2"));
+        art.push(idx((45, 165), "P3"));
+        art.push(idx((45, -165), "P4"));
+        art.push(idx((-175, 30), "CTP"));
+        art
+    };
+    let mut ct6 = base();
+    ct6.push(line((100, 0), (200, 0), Device));
+    ct6.push(idx((175, 30), "CTS"));
+    SymbolBuilder::new(
+        "rf_ems:em_xfmr_ct",
+        "rf_ems/em",
+        "EM-backed center-tapped transformer / balun (5- or 6-port)",
+        "X",
+    )
+    .variant("ct6", bbox((-200, -200), (200, 200)), ct6)
+    .variant("ct5", bbox((-200, -200), (200, 200)), base())
+    .pin("P1", -1, 2, Passive)
+    .pin("P2", -1, -2, Passive)
+    .pin("CTP", -2, 0, Passive)
+    .pin("P3", 1, 2, Passive)
+    .pin("P4", 1, -2, Passive)
+    .variant_pin("ct6", "CTS", 2, 0, Passive)
+    .param(
+        "k_nom",
+        "0.8",
+        None,
+        "Nominal coupling before EM extraction",
+    )
+    .hidden(
+        "model",
+        "em_xfmr_ct",
+        None,
+        "Extracted S-parameter / subcircuit model",
+    )
+    .netlist(
+        "X{refdes} {pins} {model}",
+        "{refdes} ({pins}) {model}",
+        "X{refdes} {pins} {model}",
+    )
+    .build()
 }
 
 fn em_bondwire() -> SymbolDoc {
@@ -352,6 +461,210 @@ fn em_pcb_block() -> SymbolDoc {
         "X{refdes} {P1} {P2} {P3} {P4} {REF} {model}",
         "{refdes} ({P1} {P2} {P3} {P4} {REF}) {model}",
         "X{refdes} {P1} {P2} {P3} {P4} {REF} {model}",
+    )
+    .build()
+}
+
+/// Synthesize a dynamic N-port EM-backed block symbol (`rf_ems:em_nport`) with `P1..PN` + `REF`.
+#[must_use]
+pub fn build_em_nport(n_ports: usize) -> SymbolDoc {
+    let mut doc = build_snp_nport(n_ports);
+    doc.id = "rf_ems:em_nport".to_owned();
+    doc.display_name = format!("{}-Port EM Block", n_ports.clamp(1, 32));
+    doc.refdes_prefix = "X".to_owned();
+    if let Some(p) = doc.params.iter_mut().find(|p| p.key == "model") {
+        p.default_value = "em_nport".to_owned();
+    }
+    doc
+}
+
+fn coupler_90_ideal() -> SymbolDoc {
+    let mut art = vec![
+        rect((-200, -200), (200, 200), false, Device),
+        text((0, 0), "90°", PRIMARY_PT, Device),
+        idx((-150, 100), "IN"),
+        idx((150, 100), "TH"),
+        idx((150, -100), "CP"),
+        idx((-150, -100), "ISO"),
+    ];
+    art.extend(block_leads(&[100, -100], &[100, -100]));
+    SymbolBuilder::new(
+        "rf_ems:coupler_90_ideal",
+        "rf_ems/passive",
+        "Ideal 90° quadrature hybrid coupler",
+        "X",
+    )
+    .variant("default", BLOCK_BBOX, art)
+    .pin("P1", -3, 1, InOut)
+    .pin("P2", 3, 1, InOut)
+    .pin("P3", 3, -1, InOut)
+    .pin("P4", -3, -1, InOut)
+    .pin("REF", 0, -3, Passive)
+    .param("z0", "50", Some("Ω"), "Reference impedance")
+    .param(
+        "td",
+        "8.928571428571429p",
+        Some("s"),
+        "Quarter-wave delay 1/(4*f0)",
+    )
+    .hidden("model", "coupler_90_ideal", None, "Subcircuit model")
+    .netlist(
+        "X{refdes} {P1} {P2} {P3} {P4} {REF} {model} z0={z0} td={td}",
+        "{refdes} ({P1} {P2} {P3} {P4} {REF}) {model}",
+        "X{refdes} {P1} {P2} {P3} {P4} {REF} {model}",
+    )
+    .build()
+}
+
+fn wilkinson_ideal() -> SymbolDoc {
+    let mut art = vec![
+        rect((-200, -200), (200, 200), false, Device),
+        text((0, 0), "WILK", BADGE_PT, Device),
+    ];
+    art.extend(block_leads(&[0], &[100, -100]));
+    SymbolBuilder::new(
+        "rf_ems:wilkinson_ideal",
+        "rf_ems/passive",
+        "Ideal 2-way Wilkinson power divider/combiner",
+        "X",
+    )
+    .variant("default", BLOCK_BBOX, art)
+    .pin("P1", -3, 0, InOut)
+    .pin("P2", 3, 1, InOut)
+    .pin("P3", 3, -1, InOut)
+    .pin("REF", 0, -3, Passive)
+    .param("z0", "50", Some("Ω"), "Reference impedance")
+    .param(
+        "td",
+        "8.928571428571429p",
+        Some("s"),
+        "Quarter-wave delay 1/(4*f0)",
+    )
+    .hidden("model", "wilkinson_ideal", None, "Subcircuit model")
+    .netlist(
+        "X{refdes} {P1} {P2} {P3} {REF} {model} z0={z0} td={td}",
+        "{refdes} ({P1} {P2} {P3} {REF}) {model}",
+        "X{refdes} {P1} {P2} {P3} {REF} {model}",
+    )
+    .build()
+}
+
+fn dc_block() -> SymbolDoc {
+    let art = vec![
+        rect((-100, -100), (100, 100), false, Device),
+        line((0, 200), (0, 100), Device),
+        line((0, -100), (0, -200), Device),
+        line((-55, 22), (55, 22), ChannelHeavy),
+        line((-55, -22), (55, -22), ChannelHeavy),
+    ];
+    SymbolBuilder::new("rf_ems:dc_block", "rf_ems/passive", "Ideal DC block", "X")
+        .variant("default", TWO_TERM_BBOX, art)
+        .pin("P", 0, 2, Passive)
+        .pin("N", 0, -2, Passive)
+        .param("c", "1u", Some("F"), "Blocking capacitance")
+        .hidden("model", "dc_block", None, "Subcircuit model")
+        .netlist(
+            "X{refdes} {P} {N} {model} c={c}",
+            "{refdes} ({P} {N}) {model}",
+            CDL_IDEAL,
+        )
+        .build()
+}
+
+fn rf_choke() -> SymbolDoc {
+    let mut art = ind_art();
+    art.push(text((65, 0), "RFC", BADGE_PT, Auxiliary));
+    SymbolBuilder::new("rf_ems:rf_choke", "rf_ems/passive", "Ideal RF choke", "X")
+        .variant("default", TWO_TERM_BBOX, art)
+        .pin("P", 0, 2, Passive)
+        .pin("N", 0, -2, Passive)
+        .param("l", "1u", Some("H"), "Choke inductance")
+        .hidden("rser", "1m", Some("Ω"), "Series DC resistance")
+        .hidden("model", "rf_choke", None, "Subcircuit model")
+        .netlist(
+            "X{refdes} {P} {N} {model} l={l} rser={rser}",
+            "{refdes} ({P} {N}) {model}",
+            CDL_IDEAL,
+        )
+        .build()
+}
+
+fn bias_tee() -> SymbolDoc {
+    let mut art = vec![
+        rect((-200, -150), (200, 150), false, Device),
+        text((0, 0), "BIAS-T", BADGE_PT, Device),
+    ];
+    art.extend(block_leads(&[0], &[0]));
+    SymbolBuilder::new("rf_ems:bias_tee", "rf_ems/passive", "Ideal bias tee", "X")
+        .variant("default", BLOCK_BBOX, art)
+        .pin("RF", -3, 0, InOut)
+        .pin("DC", 0, -3, Passive)
+        .pin("RF_DC", 3, 0, InOut)
+        .param("c", "1u", Some("F"), "RF coupling capacitance")
+        .param("l", "1u", Some("H"), "DC choke inductance")
+        .hidden("model", "bias_tee", None, "Subcircuit model")
+        .netlist(
+            "X{refdes} {RF} {DC} {RF_DC} {model} c={c} l={l}",
+            "{refdes} ({RF} {DC} {RF_DC}) {model}",
+            CDL_IDEAL,
+        )
+        .build()
+}
+
+fn harmonic_tuner() -> SymbolDoc {
+    let art = vec![
+        rect((-110, -110), (110, 110), false, Device),
+        line((0, 200), (0, 110), Device),
+        line((0, -110), (0, -200), Device),
+        text((0, 0), "2f/3f", BADGE_PT, Device),
+    ];
+    SymbolBuilder::new(
+        "rf_ems:harmonic_tuner",
+        "rf_ems/passive",
+        "Ideal 2f0/3f0 harmonic short tuner",
+        "X",
+    )
+    .variant("default", TWO_TERM_BBOX, art)
+    .pin("P", 0, 2, Passive)
+    .pin("REF", 0, -2, Passive)
+    .param("z0", "50", Some("Ω"), "Stub impedance")
+    .param(
+        "td",
+        "8.928571428571429p",
+        Some("s"),
+        "Quarter-wave delay 1/(4*f0)",
+    )
+    .hidden("model", "harmonic_tuner", None, "Subcircuit model")
+    .netlist(
+        "X{refdes} {P} {REF} {model} z0={z0} td={td}",
+        "{refdes} ({P} {REF}) {model}",
+        CDL_IDEAL,
+    )
+    .build()
+}
+
+fn ideal_xfmr() -> SymbolDoc {
+    let mut art = xfmr_art();
+    art.push(text((0, 160), "1:n", BADGE_PT, Auxiliary));
+    art.push(line((0, -200), (0, -300), Auxiliary));
+    SymbolBuilder::new(
+        "rf_ems:ideal_xfmr",
+        "rf_ems/passive",
+        "Ideal 1:n transformer",
+        "X",
+    )
+    .variant("default", BLOCK_BBOX, art)
+    .pin("P1", -3, 1, Passive)
+    .pin("P2", -3, -1, Passive)
+    .pin("S1", 3, 1, Passive)
+    .pin("S2", 3, -1, Passive)
+    .pin("REF", 0, -3, Passive)
+    .param("n", "1", None, "Turns ratio V_s / V_p")
+    .hidden("model", "ideal_xfmr", None, "Subcircuit model")
+    .netlist(
+        "X{refdes} {P1} {P2} {S1} {S2} {REF} {model} n={n}",
+        "{refdes} ({P1} {P2} {S1} {S2} {REF}) {model}",
+        "X{refdes} {P1} {P2} {S1} {S2} {REF} {model}",
     )
     .build()
 }

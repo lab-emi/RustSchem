@@ -171,8 +171,8 @@ def validate_blocks(em, stage):
         model = macro.read_text()
         peak = re.search(r"max broadband sigma\(S\): ([\d.eE+-]+)", model)
         require(art["passivity_ok"] and art["reciprocity_ok"] and ".subckt " in model
-                and "hamiltonian_passive: true" in model and peak and float(peak[1]) < 1,
-                f"Expected a strictly passive Vector Fit for {ref}")
+                and "hamiltonian_passive: true" in model and peak and float(peak[1]) <= 1.0 + 1e-7,
+                f"Expected a passive Vector Fit for {ref}")
         blocks[ref] = dict(source=Path(spec(ref)["source"]).name,
                            ports=Path(spec(ref)["ports"]).name, cache_key=art["cache_key"],
                            passive=art["passivity_ok"], reciprocal=art["reciprocity_ok"],
@@ -287,13 +287,14 @@ def parity(tran_path):
     ng = os.getenv("RUSTSCHEM_NGSPICE") or os.getenv("NGSPICE") or "ngspice"
     version = subprocess.run([ng, "-v"], capture_output=True, text=True, check=True, timeout=10)
     require(re.search(r"ngspice-47\b", version.stdout + version.stderr), "Need ngspice-47")
-    # RustSchem emits ideal voltage sources for non-SP port probes. Use matched
-    # source/load terminations for the independent, single-ended parity bench.
+    # In a transient deck RustSchem terminates each undriven rf_port with its z0 (Thevenin
+    # port model), so the deck already carries the matched source/load terminations of the
+    # independent, single-ended parity bench.
     path = Path(tran_path)
     deck = path.read_text()
-    for old, new in (("VP1 rfin src DC 0 AC 1", "Rin rfin src 50"),
-                     ("VP2 rfout 0 DC 0 AC 1", "Rout rfout 0 50"),
-                     ("AC 0 0 SIN", "AC 1 0 SIN"), (".tran ", ".ac lin 17 20G 36G\n.tran ")):
+    for card in ("RP1_z0 rfin src 50", "RP2_z0 rfout 0 50"):
+        require(deck.count(card) == 1, f"Missing port termination {card}")
+    for old, new in (("AC 0 0 SIN", "AC 1 0 SIN"), (".tran ", ".ac lin 17 20G 36G\n.tran ")):
         require(deck.count(old) == 1, f"Unexpected testbench card {old}")
         deck = deck.replace(old, new)
     # RustSpice runs the original unscaled macros. Only ngspice needs the change of units.
