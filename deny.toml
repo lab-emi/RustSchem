@@ -21,6 +21,10 @@ allow = [
     "Unicode-3.0",
 ]
 
+[[licenses.exceptions]]
+crate = "epaint_default_fonts@0.37.0"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
 [licenses.private]
 ignore = true
 

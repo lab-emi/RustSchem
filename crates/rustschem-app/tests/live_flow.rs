@@ -106,9 +106,11 @@ fn live_ribbon_and_reviewed_edit() {
             events,
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             rustschem_app::draw_workbench_ui(ui, &mut state, &mut dock, &mut bridge)
         });
+        // This headless frame inspects shapes without uploading the font atlas.
+        output.textures_delta.clear();
         text = collect_painted_text(&output.shapes);
     }
     for label in [
