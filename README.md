@@ -15,7 +15,9 @@ Schematic capture, implemented in Rust. Edit schematics, run electrical checks a
 
 ## Scope
 
+<!-- facts:RustSchem -->
 Check the imported pin locations, exported net names and electrical diagnostics before running a circuit. Symbol packs must identify their source and terms. A missing attribution field triggers `RSCHEM_MISSING_ATTRIBUTION`.
+<!-- /facts:RustSchem -->
 
 Check symbol pin mapping and device models before simulation.
 
