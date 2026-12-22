@@ -43,7 +43,7 @@ jobs:
           git submodule update --init --depth 1 --jobs 4 -- \
             modules/RustSys modules/RustSpice modules/RustEMS modules/RustSim modules/RustRCX modules/RustLVS
 
-      - name: Fetch IHP compact models and the inverter layout
+      - name: Fetch IHP compact models, Liberty data and the inverter layout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: IHP-GmbH/IHP-Open-PDK
@@ -51,6 +51,7 @@ jobs:
           path: .work/pdk
           persist-credentials: false
           sparse-checkout: |
+            ihp-sg13g2/libs.ref/sg13g2_stdcell/lib
             ihp-sg13g2/libs.tech/verilog-a
             ihp-sg13g2/libs.tech/ngspice
             ihp-sg13g2/libs.tech/klayout/tech/lvs/testing/testcases/sg13g2_cells/sg13g2_inv_1
@@ -115,6 +116,9 @@ jobs:
           echo "$PWD/.work/bin" >> "$GITHUB_PATH"
           pdk="$PWD/.work/pdk/ihp-sg13g2"
           echo "RUSTEDA_IHP_PDK_ROOT=$pdk" >> "$GITHUB_ENV"
+          liberty="$pdk/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib"
+          echo "7677a8918689f452e80405ad16a83e744709342574f2aedcc507c2758986b396  $liberty" | sha256sum -c -
+          echo "RUSTSYS_LIB=$liberty" >> "$GITHUB_ENV"
           models="$pdk/libs.tech/verilog-a"
           for model in psp103/psp103 psp103/psp103_nqs r3_cmc/r3_cmc mosvar/mosvar vbic_1p3/vbic_1p3; do
             openvaf-r -D__NGSPICE__ "$models/$model.va" -o ".work/osdi/${model##*/}.osdi"
@@ -147,6 +151,9 @@ jobs:
       - name: Run workspace test suite (headless GPU on Mesa Lavapipe)
         env:
           WGPU_BACKEND: vulkan
+          # Keep the focus latency gate isolated from concurrent frame rendering.
+          RUST_TEST_THREADS: "1"
+          CARGO_PROFILE_TEST_DEBUG: "0"
           RUSTSCHEM_ALLOW_MISSING_TOOLS: "1"
           RUSTSCHEM_ALLOW_MISSING_NGSPICE: "1"
         run: >-
