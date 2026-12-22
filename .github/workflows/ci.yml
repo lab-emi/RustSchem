@@ -163,6 +163,13 @@ jobs:
           --skip ihp_ota_and_bandgap
           --skip lna_spirals_and_pcb_filter
 
+      - name: Run the README example without a PDK
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+        run: cargo run --locked --release --bin rustschem -- edit --help
       - name: Verify rustdoc builds cleanly
         env:
           RUSTDOCFLAGS: -D warnings
