@@ -46,8 +46,9 @@ RustSchem does not contain a SPICE or EM solver. It drives them through one `Sim
 
 Agreement with `ngspice-47` on the same host is measured in
 [Benchmarks](benchmarks.md#81-vs-ngspice-47-cpu-0-gpu): 0 relative error at `.op`,
-6.4 × 10⁻¹⁵ at `.ac` and 2.7 × 10⁻⁶ at `.tran`. On that small RC deck, ngspice is faster
-end to end.
+6.4 × 10⁻¹⁵ at `.ac` and 2.7 × 10⁻⁶ at `.tran`. With lazy GPU probing in `RustEDA-Common`,
+RustSpice is faster on that small RC deck both directly (`4.84 ms` vs `13.12 ms`, **2.71×**) and
+end to end through `rustschem sim` (`16.54 ms` vs `24.48 ms`, **1.48×**).
 
 ## Interactive Tuner
 
@@ -64,7 +65,7 @@ parameter.
 
 Measured on this host:
 
-- A full param → netlist → RustSpice OP → parse step takes **7.89 ms P50** (8.03 ms P95).
+- A full param → netlist → RustSpice OP → parse step takes **7.94 ms P50** (9.02 ms P95).
 - Handing a run from the UI thread to the worker takes about 0.1 ms.
 
 See [Benchmarks](benchmarks.md#6-interactive-tuner-20-step-loop-cpu-0-gpu-real-rustspice).
@@ -203,7 +204,9 @@ a relative error of **≤ 1 × 10⁻⁵**.
 complex scalar, or a real or complex vector; scalars broadcast, and vectors that are combined
 must share an identical x axis.
 
-### The 51 built-in functions
+### The 93 built-in functions (51 core + 42 RF/mixed-signal)
+
+Core measurement families (51 functions cross-checked in `phase4_dataset_expr.rs`, extended by 42 RF/PA/mixed-signal helpers to 93 total):
 
 | Category | Functions |
 | --- | --- |
@@ -231,7 +234,7 @@ must share an identical x axis.
   - At most 4 arguments per call.
   - Every result must be finite.
 
-`phase4_dataset_expr.rs` checks all 51 functions against an independent Python reference: each
+`phase4_dataset_expr.rs` checks the 51 core functions (of 93 total built-ins) against an independent Python reference: each
 oracle case must agree to a relative error of **≤ 1 × 10⁻⁹**.
 
 `bw3db` is the exact half-power bandwidth: the first fall of 10·log<sub>10</sub>2 ≈ 3.0103 dB

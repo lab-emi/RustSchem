@@ -24,8 +24,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "flagship_pa_common"))
 from rf_pa_common import (  # noqa: E402
     build, cli, erc, find_ihp_pdk, find_osdi, fourier_last_period, ihp_pdk_snapshot,
-    parse_wrdata, part, publish, render, require, run_cmd, run_rusteda, run_rustspice,
-    sanitize_receipt_paths, setup_pa, sp_two_port_metrics, write_json,
+    parse_wrdata, part, publish, render, require, require_complete, run_cmd, run_rusteda, run_rustspice,
+    sanitize_receipt_paths, setup_pa, stage_records, sp_two_port_metrics, write_json,
 )
 
 NAME = "pa_d_doherty"
@@ -455,21 +455,19 @@ def main():
     receipt = {
         "schema": "rusteda.rf-flagship-receipt.v1", "flagship": NAME, "pdk": "ihp-sg13g2",
         "pdk_snapshot": ihp_pdk_snapshot(find_ihp_pdk()), "freq_ghz": 28.0,
-        "stages_completed": [
-            "stage1_schematic_and_match",
-            "stage2_large_signal_rf" if ng["skipped"] else "stage2_large_signal_rf_and_ngspice",
-            "stage3_rf_pcell_layout_drc_lvs",
-            "stage4_rustems_and_palace",
-            "stage5_rf_extract_per_block_and_coupled",
-            "stage6_plots_and_circuit_adjoint_recenter",
-            "stage6_post_em_recenter_and_pcell_jacobian",
-        ],
-        "stages_pending": [],
-        "stage1": stage1, "stage2": stage2, "stage3_layout": stage3, "stage4_em": stage4,
-        "stage5_rf_extract": stage5, "stage6_recenter": opt, "stage6_post_em_recenter": post,
+        **stage_records({
+            "stage1_schematic_and_match": {"stage1": stage1},
+            "stage2_large_signal_rf_and_ngspice": {"stage2": stage2},
+            "stage3_rf_pcell_layout_drc_lvs": {"stage3_layout": stage3},
+            "stage4_rustems_and_palace": {"stage4_em": stage4},
+            "stage5_rf_extract_per_block_and_coupled": {"stage5_rf_extract": stage5},
+            "stage6_plots_and_circuit_adjoint_recenter": {"stage6_recenter": opt},
+            "stage6_post_em_recenter_and_pcell_jacobian": {"stage6_post_em_recenter": post},
+        }),
     }
     write_json(f"{NAME}_receipt.json", sanitize_receipt_paths(receipt))
     require(not has_machine_paths(Path(f"{NAME}_receipt.json")), "Receipt carries machine paths")
+    require_complete(args, receipt)
     stitch = stage4["tinv_stitch"]
     print(json.dumps({
         "flagship": NAME, "s21_db": round(stage2["sp_28ghz"]["s21_db"], 3),

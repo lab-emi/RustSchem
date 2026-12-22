@@ -16,7 +16,7 @@ flowchart LR
     render["rustschem-render<br/>SVG / PDF / CPU raster / wgpu SDF,<br/>scientific plots"]
     layout["rustschem-layout<br/>Razavi placer, A* router,<br/>rubber-band, diff"]
     formats["rustschem-formats<br/>.rschem/.rsym, netlisters,<br/>xschem / Qucs-S / SPICE, PDKs"]
-    symbols["rustschem-symbols<br/>64 clean-room symbols,<br/>pack loader"]
+    symbols["rustschem-symbols<br/>78 clean-room symbols,<br/>pack loader"]
     core["rustschem-core<br/>i64 mgu IR, arena DB, SHA-256 rev,<br/>EditOp tx, connectivity, ERC"]
     compute["rusteda-compute<br/>(RustEDA-Common)"]
 
@@ -44,11 +44,11 @@ flowchart LR
 | Crate | Responsibility | Key modules |
 | --- | --- | --- |
 | `rustschem-core` | Integer-grid IR, generational-arena `SchematicDb`, canonical JSON with a SHA-256 `rev`, `EditOp` transactions, resource limits, SI parameter expressions, connectivity and 12-rule ERC | `geom.rs`, `arena.rs`, `db.rs`, `tx.rs`, `param_expr.rs`, `connectivity.rs`, `erc.rs`, `limits.rs`, `error.rs` |
-| `rustschem-symbols` | 64 built-in clean-room symbols and the `pack.toml` attribution-enforcing loader | `analog_basic.rs`, `rf_ems.rs`, `pdks.rs`, `loader.rs` |
+| `rustschem-symbols` | 78 built-in clean-room symbols and the `pack.toml` attribution-enforcing loader | `analog_basic.rs`, `rf_ems.rs`, `pdks.rs`, `loader.rs` |
 | `rustschem-layout` | Analog-aware auto-placement, Manhattan A* routing, rubber-band moves, auto-splice, label placement, structural diff | `placer.rs`, `router.rs`, `interactive.rs`, `labeler.rs`, `diff.rs` |
 | `rustschem-formats` | `.rschem`/`.rsym` codecs, 6 netlist dialects, 3-PDK contexts, xschem / Qucs-S / SPICE / CDL import | `netlist.rs`, `pdk.rs`, `xschem.rs`, `qucs.rs`, `spice_import.rs` |
 | `rustschem-sim` | `SimulationBus`, native RustSpice and RustEMS adapters, sandboxed TOML simulator plugins, datasets, `rustschem-expr` | `bus.rs`, `rustspice.rs`, `rustems.rs`, `plugin.rs`, `registry.rs`, `dataset.rs`, `expr.rs` |
-| `rustschem-render` | Paper & Ink display list and 4 backends (SVG, PDF, Rayon CPU raster, `wgpu` SDF), plus the 7-mode scientific plotter | `display_list.rs`, `svg.rs`, `pdf.rs`, `cpu_raster.rs`, `gpu.rs`, `plot.rs`, `math_text.rs`, `vector_font.rs` |
+| `rustschem-render` | Paper & Ink display list and 4 backends (SVG, PDF, Rayon CPU raster, `wgpu` SDF), plus the 13-mode scientific plotter | `display_list.rs`, `svg.rs`, `pdf.rs`, `cpu_raster.rs`, `gpu.rs`, `plot.rs`, `math_text.rs`, `vector_font.rs` |
 | `rustschem-app` | Desktop workbench (`winit 0.30` + `wgpu 30` + `egui 0.37` + `egui_dock 0.22`), undo/redo, Interactive Tuner, cross-probing | `runner.rs`, `panels.rs`, `state.rs`, `tuner.rs`, `cross_probe.rs`, `plot_panel.rs` |
 | `rustschem-cli` | The agent-first `rustschem` binary, which emits `rusteda.v1` JSON envelopes. The `gui` feature (on by default) links `rustschem-app` | `main.rs` |
 
@@ -152,7 +152,7 @@ The wire format is documented in [CLI & Agents](cli-and-agents.md#edit). The wor
   - `EM_PORT_MISMATCH`
   - `CYCLIC_HIERARCHY`
 
-  With `--strict`, warnings also fail the check. A full `rustschem erc` takes 0.19–0.27 ms in
+  With `--strict`, warnings also fail the check. A full `rustschem erc` takes 0.29–0.38 ms in
   process on the five golden sheets (see [Benchmarks](benchmarks.md#7-agent-loop-erc-and-auto-layout-cpu-0-gpu)).
 
 ## Razavi auto-layout and A* routing
@@ -249,8 +249,8 @@ Details are in [Simulators](simulators.md).
 
 ## Scientific plotter and the 10M-point mipmap
 
-- **Modes.** `plot.rs` renders 7 modes, each to SVG, PDF or PNG: waveform, Bode, Smith, FFT, eye,
-  sweep and histogram.
+- **Modes.** `plot.rs` renders 13 modes, each to SVG, PDF or PNG: waveform, Bode, Smith, FFT, eye,
+  sweep, histogram, mixed-signal, plus RF polar, load-pull, stability, noise figure, and Monte Carlo views.
 - **Bode.** Annotates DC gain, the −3 dB point (exactly −10·log₁₀2 dB), UGBW, phase margin and
   gain margin.
 - **Smith.** Draws Z and Y grids at 0.2, 0.5, 1, 2 and 5, VSWR circles at 1.5, 2 and 3, and Q
@@ -268,8 +268,8 @@ Details are in [Simulators](simulators.md).
     N.
   - **Raw traces.** A trace with more than twice the plot-area width in samples is binned per
     pixel column, with at most 4 vertices per column.
-  - **Measured.** A 10,000,000-point trace builds in 13.57 ms. Its first frame takes 13.78 ms,
-    and a zoom/pan frame takes 0.172 ms
+  - **Measured.** A 10,000,000-point trace builds in 18.87 ms. Its first frame takes 19.09 ms,
+    and a zoom/pan frame takes 0.173 ms
     ([Benchmarks](benchmarks.md#52-10000000-point-minmax-mipmap)).
 
 ## Determinism and safety

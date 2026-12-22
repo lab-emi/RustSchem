@@ -202,7 +202,8 @@ def setup_pa(name: str, extra_args: Any = None) -> tuple[argparse.Namespace, dic
     )
     parser.add_argument("--rustschem", default=None)
     parser.add_argument("--skip-referees", action="store_true", help="Skip optional external tools")
-    parser.add_argument("--require-referees", action="store_true", help="Fail if ngspice/klayout missing")
+    parser.add_argument("--require-referees", action="store_true",
+                        help="Fail if ngspice or klayout is missing, or if any check was skipped")
     parser.add_argument("--threads", type=int, default=4)
     if extra_args is not None:
         extra_args(parser)
@@ -261,6 +262,46 @@ def setup_pa(name: str, extra_args: Any = None) -> tuple[argparse.Namespace, dic
     os.environ["XDG_CONFIG_HOME"] = str(out_dir / ".config")
     Path(f"{name}_receipt.json").unlink(missing_ok=True)
     return args, bins
+
+
+def skipped_checks(record: Any, path: str) -> list[str]:
+    """Return the path of every check below `path` that did not run (`None` or `skipped: true`)."""
+    if record is None:
+        return [path]
+    if isinstance(record, dict):
+        if record.get("skipped"):
+            return [path]
+        return [p for key, value in record.items() if value is not None
+                for p in skipped_checks(value, f"{path}.{key}")]
+    if isinstance(record, list):
+        return [p for i, value in enumerate(record) if value is not None
+                for p in skipped_checks(value, f"{path}[{i}]")]
+    return []
+
+
+def stage_records(stages: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Return the receipt entries of all stages and which of the stages ran completely.
+
+    `stages` maps the name of each stage to the receipt entries it produced. A stage is pending
+    while an entry is missing or a check in it was skipped, for example because a referee is not
+    installed; `checks_skipped` names those checks.
+    """
+    skipped = {
+        name: [check for key, record in entries.items() for check in skipped_checks(record, key)]
+        for name, entries in stages.items()
+    }
+    return {
+        "stages_completed": [name for name, checks in skipped.items() if not checks],
+        "stages_pending": [name for name, checks in skipped.items() if checks],
+        "checks_skipped": [check for checks in skipped.values() for check in checks],
+        **{key: record for entries in stages.values() for key, record in entries.items()},
+    }
+
+
+def require_complete(args: argparse.Namespace, receipt: dict[str, Any]) -> None:
+    """With `--require-referees`, fail when any check of the finished run was skipped."""
+    require(not (args.require_referees and receipt["stages_pending"]),
+            f"--require-referees, but these checks did not run: {', '.join(receipt['checks_skipped'])}")
 
 
 def run_cmd(

@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>Clean-room, pure-Rust analog/RF &amp; mixed-signal schematic capture for engineers and AI agents. It combines a Paper &amp; Ink publication renderer, connectivity-aware editing, Razavi-style auto-layout, 78 built-in symbols, live SystemVerilog RTL &amp; Verilog-A/OSDI import, native RustSpice / RustEMS / <code>rusteda-ams</code> co-simulation, a 13-mode scientific, mixed-signal &amp; RF plotter, an RFIC PA &amp; layout-EM flow, direct GDS LVS, and xschem, Qucs-S, SPICE &amp; CDL interoperability.</strong><br>
-  Measured on one Apple M6 host: 3.34 ms CLI startup · 10.3 ms 4K PNG on CPU · 1.29 ms P50 frame with 25k devices at 3024×1964 (Metal) · 8.09 ms auto-layout · 112 ms warm RTL sync · 18.6 ms warm OSDI cache · agreement with ngspice-47 to 6.4e-15 on AC<br><br>
+  Measured on one Apple M6 host (2026-12-22): 3.87–4.21 ms CLI startup · 10.8 ms 4K PNG on CPU · 1.30 ms P50 frame with 25k devices at 3024×1964 (Metal, 767 FPS) · 9.13 ms auto-layout · 112 ms warm RTL sync · 18.6 ms warm OSDI cache · RustSpice 2.71× faster than ngspice-47 directly (1.48× via <code>rustschem sim</code>) with 6.4e-15 AC parity<br><br>
   <a href="docs/index.md">Documentation</a> ·
   <a href="https://github.com/lab-emi/RustEDA">RustEDA Suite</a> ·
   <a href="crates/rustschem-cli/MIXED_SIGNAL.md">Mixed-Signal CLI</a> ·
@@ -20,11 +20,11 @@
   <img src="docs/assets/rustschem-banner.gif" width="1200" alt="RustSchem Signal Forge v2 animated pipeline banner">
 </picture>
 
-> **Status (2026-12-12): Phases 0–7 and Mixed-Signal v2 are complete.** Every Phase 0–7 benchmark
+> **Status (2026-12-22): Phases 0–7, Mixed-Signal v2, and the 6-stage RFIC PA & Layout-EM flow are complete.** Every Phase 0–7 benchmark
 > number in this README comes from [`docs/benchmarks/receipt.json`](docs/benchmarks/receipt.json),
-> measured on one quiet Apple M6 host by [`benchmarks/run_campaign.py`](benchmarks/run_campaign.py),
-> and both Phase 7 flagships plus the v2 mixed-signal flow are verified by release integration tests
-> (`phase7_flagships.rs`, `ams_flow.rs`, `mixed_native.rs`, and the RustEDA suite
+> re-verified on one Apple M6 host (`macOS 27.3`, LLVM `rustc 1.100.0`) by [`benchmarks/run_campaign.py`](benchmarks/run_campaign.py),
+> and the Phase 7 flagships, v2 mixed-signal flow, and four 28 GHz IHP SG13G2 PA flagships are verified by release integration tests
+> (`phase7_flagships.rs`, `ams_flow.rs`, `mixed_native.rs`, `examples/flagship_pa_*`, and the RustEDA suite
 > [Mixed-Signal Flow receipt](https://lab-emi.github.io/RustEDA/mixed-signal/)). Each number is
 > labelled **CPU (0% GPU)** or **Apple M6 Metal GPU**. See the
 > [goal table](docs/index.md#north-star-goals-verified-status) for full evidence and honest scope.
@@ -35,7 +35,7 @@ RustSchem is built for two users at once: a designer who wants textbook-quality 
 AI agent that needs a structured, scriptable interface with no GUI.
 
 - **Publication output.** It renders sheets that look like the figures in Razavi, Allen & Holberg
-  or Gray–Hurst–Lewis–Meyer, using 64 clean-room symbols and exact integer geometry. It writes
+  or Gray–Hurst–Lewis–Meyer, using 78 clean-room symbols (64 Phase 1 core + 14 RFIC/mixed-signal) and exact integer geometry. It writes
   SVG, vector PDF (no embedded fonts) and 4K PNG with no redrawing in Visio or Inkscape.
 - **An agent-first CLI.** With `--format json`, every command, including `edit`, `erc`, `sim`
   and `adjoint`, prints one `rusteda.v1` JSON envelope; failures carry a stable `RSCHEM_*` code. An agent can therefore build,
@@ -97,23 +97,23 @@ a `rustschem plot` of a real RustSpice HB, load-pull or shooting result (see the
   </tr>
 </table>
 
-## Measured highlights (Apple M6, 2026-12-12)
+## Measured highlights (Apple M6, 2026-12-22)
 
 The host is an Apple M6 (12 cores: 2 Super, 4 Performance, 6 Efficiency) with 32 GiB of memory,
-running macOS 27.2.1. The binary is `rustschem` 0.1.0, built with `cargo build --release` on
-rustc 1.100.0. Each CLI stage is the median of 7 runs of the whole process, including spawn time.
+running macOS 27.3. The binary is `rustschem` 0.1.0, built with `cargo build --release` on
+pinned LLVM rustc 1.100.0. Each CLI stage is the median of 7 runs of the whole process, including spawn time.
 Full tables and the method are in [docs/benchmarks.md](docs/benchmarks.md).
 
 | Stage | Compute | Result |
 | --- | --- | --- |
-| CLI startup (`--version`, `inspect`) | CPU (0% GPU) | 3.34 ms / 3.45 ms median |
-| Netlist export: 4 sheets × 5 dialects (RustSpice, ngspice, CDL, Spectre, Verilog) | CPU (0% GPU) | 7.97 ms median of the 20 per-cell medians; 8.90 ms is the slowest median. All 20 outputs have the same SHA-256 on every run |
-| Publication render of `diff_amp`: SVG / PDF / 4K PNG (3840×2160) | CPU (0% GPU) | 4.32 / 4.38 / 10.30 ms |
-| Frame benchmark: 600 frames at 3024×1964 with 1k / 10k / 25k devices | **Apple M6 Metal GPU** | P50 0.511 / 0.683 / 1.287 ms (1,955 / 1,465 / 777 FPS). The targets are ≤ 4.0 ms at 1k and ≤ 8.3 ms at 25k |
-| 10,000,000-point waveform (min/max mipmap) | CPU (0% GPU) | 13.571 ms build, 13.779 ms first frame, 0.1717 ms per zoom step (5,825 FPS) |
-| Interactive Tuner: 20 steps on real RustSpice | CPU (0% GPU) | In-process P50 7.886 ms; as a separate CLI process per step, P50 39.709 ms |
-| ERC (12 rules) on 5 golden sheets | CPU (0% GPU) | 3.42–3.71 ms median wall time (0.19–0.27 ms inside the process); 0 errors |
-| `auto-layout` of `diff_amp` / `folded_cascode_ota` | CPU (0% GPU) | 8.09 / 9.18 ms median wall time |
+| CLI startup (`--version`, `inspect`) | CPU (0% GPU) | 3.87 ms / 4.21 ms median |
+| Netlist export: 4 sheets × 5 dialects (RustSpice, ngspice, CDL, Spectre, Verilog) | CPU (0% GPU) | 8.92 ms median of the 20 per-cell medians; 9.07 ms is the slowest median. All 20 outputs have the same SHA-256 on every run |
+| Publication render of `diff_amp`: SVG / PDF / 4K PNG (3840×2160) | CPU (0% GPU) | 5.28 / 4.98 / 10.82 ms |
+| Frame benchmark: 600 frames at 3024×1964 with 1k / 10k / 25k devices | **Apple M6 Metal GPU** | P50 0.516 / 0.683 / 1.304 ms (1,940 / 1,463 / 767 FPS). The targets are ≤ 4.0 ms at 1k and ≤ 8.3 ms at 25k |
+| 10,000,000-point waveform (min/max mipmap) | CPU (0% GPU) | 18.87 ms build, 19.09 ms first frame, 0.173 ms per zoom step (5,779 FPS) |
+| Interactive Tuner: 20 steps on real RustSpice | CPU (0% GPU) | In-process P50 7.94 ms; as a separate CLI process per step, P50 16.88 ms |
+| ERC (12 rules) on 5 golden sheets | CPU (0% GPU) | 3.90–4.54 ms median wall time (0.29–0.38 ms inside the process); 0 errors |
+| `auto-layout` of `diff_amp` / `folded_cascode_ota` | CPU (0% GPU) | 9.13 / 10.03 ms median wall time |
 
 ### Same-host black-box comparisons (all CPU, 0% GPU)
 
@@ -122,17 +122,16 @@ points):
 
 - RustSpice and ngspice agree to 6.42e-15 on the complex AC `v(out)`, to 0 at the operating
   point, and to 2.673e-6 on the transient (normalised to the reference maximum).
-- **ngspice is faster on this tiny deck:** 15.87 ms vs 27.46 ms when each is run directly
-  (1.73×). Through `rustschem sim` the figures are 22.97 ms (ngspice) vs 37.81 ms (RustSpice).
+- **After lazy GPU probing in `RustEDA-Common`, RustSpice is faster than `ngspice-47` even on this tiny deck:** 4.84 ms vs 13.12 ms when each is run directly (**2.71×** faster). Through `rustschem sim` the figures are **16.54 ms** (RustSpice) vs **24.48 ms** (ngspice, **1.48×** faster).
 
 **`qucs-s` s26.1.1**, using `qucs-s -n` and `-p` on the same `.sch` file:
 
 | Step | qucs-s | RustSchem | Speed-up |
 | --- | --- | --- | --- |
-| Netlist (RustSchem also imports the `.sch`) | 117.11 ms | 18.05 ms | 6.5× |
-| Print to SVG | 115.33 ms | 4.39 ms | 26.3× |
-| Print to PDF | 133.20 ms | 4.57 ms | 29.2× |
-| Print to PNG | 125.29 ms | 6.78 ms | 18.5× |
+| Netlist (RustSchem also imports the `.sch`) | 118.61 ms | 19.31 ms | 6.1× |
+| Print to SVG | 115.94 ms | 5.26 ms | 22.1× |
+| Print to PDF | 142.54 ms | 5.14 ms | 27.7× |
+| Print to PNG | 125.04 ms | 7.62 ms | 16.4× |
 
 The PNG sizes differ: qucs-s writes 567×478 and RustSchem writes 2400×1600. Both netlists have
 the same element set and the same R and C values. There is one known gap: the importer drops the
@@ -198,7 +197,7 @@ rustschem-cli ─┬─► rustschem-app (feature "gui", default) ─► all six
 | Crate | Responsibility |
 | --- | --- |
 | `rustschem-core` | `CoordMgu` integer geometry, D4 transforms, arena `SchematicDb`, canonical revisions, transactions, union-find connectivity, the 12-rule ERC, limits and errors (no runtime dependencies) |
-| `rustschem-symbols` | 64 clean-room `.rsym` symbols and pack attribution enforcement |
+| `rustschem-symbols` | 78 clean-room `.rsym` symbols (64 Phase 1 core + 14 RFIC/mixed-signal) and pack attribution enforcement |
 | `rustschem-layout` | Analog-aware placer, A* router, rubber-band moves, auto-splice, label placement and structural diff |
 | `rustschem-formats` | `.rschem`, xschem, Qucs-S and SPICE import; netlisters for 6 dialects; PDK corners |
 | `rustschem-render` | Paper & Ink display list; SVG, PDF, CPU and `wgpu` backends; the scientific plotter |

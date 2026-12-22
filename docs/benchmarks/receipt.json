@@ -1,11 +1,11 @@
 {
   "schema": "rustschem.benchmark-receipt.v1",
   "generated_by": "benchmarks/run_campaign.py",
-  "date_utc": "2026-12-12T04:10:44Z",
-  "campaign_wall_s": 16.5,
+  "date_utc": "2026-12-22T06:04:36Z",
+  "campaign_wall_s": 16.9,
   "host": {
     "cpu": "Apple M6",
-    "os": "macOS 27.2.1 (26B7131)",
+    "os": "macOS 27.3 (26C62)",
     "arch": "arm64",
     "logical_cores": 12,
     "physical_cores": 12,
@@ -24,9 +24,9 @@
       }
     ],
     "memory_gib": 32.0,
-    "load_avg_1m_at_start": 4.79,
+    "load_avg_1m_at_start": 6.71,
     "build_processes_running_at_start": 0,
-    "load_avg_1m_at_end": 5.07
+    "load_avg_1m_at_end": 6.12
   },
   "toolchain": {
     "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
@@ -37,8 +37,8 @@
       "resolved_via": "workspace:.work/target/RustSchem/release/rustschem",
       "binary": "<RustEDA>/.work/target/RustSchem/release/rustschem",
       "build": "LLVM `cargo build --release` (pinned 1.100.0; opt-level 3, thin LTO, codegen-units 1)",
-      "bytes": 19973704,
-      "sha256": "a049b64f6fb4e757ed46a6e0814acb777c43d9f844863778d5ad0cd1ee041e5b"
+      "bytes": 25178664,
+      "sha256": "52e37922213127e3c690078adb04e6183c13875213e2def533cb9784e5f9cd94"
     }
   },
   "tools": {
@@ -82,20 +82,20 @@
   "cli_startup": {
     "version": {
       "runs": 7,
-      "median_ms": 3.339,
-      "min_ms": 3.068,
-      "max_ms": 4.687,
-      "p95_ms": 4.687,
-      "first_invocation_ms": 4.687,
+      "median_ms": 3.867,
+      "min_ms": 3.569,
+      "max_ms": 4.726,
+      "p95_ms": 4.726,
+      "first_invocation_ms": 4.726,
       "compute": "CPU (0% GPU)"
     },
     "inspect_diff_amp_json": {
       "runs": 7,
-      "median_ms": 3.453,
-      "min_ms": 3.252,
-      "max_ms": 3.71,
-      "p95_ms": 3.71,
-      "first_invocation_ms": 3.71,
+      "median_ms": 4.206,
+      "min_ms": 3.979,
+      "max_ms": 4.754,
+      "p95_ms": 4.754,
+      "first_invocation_ms": 4.754,
       "compute": "CPU (0% GPU)"
     }
   },
@@ -103,38 +103,38 @@
     "runs_per_cell": 7,
     "cells": 20,
     "all_sha256_stable": true,
-    "median_of_medians_ms": 7.973,
-    "max_median_ms": 8.897,
+    "median_of_medians_ms": 8.916,
+    "max_median_ms": 9.072,
     "sheets": {
       "diff_amp": {
         "rustspice": {
-          "median_ms": 7.812,
-          "p95_ms": 8.223,
-          "internal_wall_ms_median": 4.241,
-          "devices": 11,
+          "median_ms": 8.71,
+          "p95_ms": 9.124,
+          "internal_wall_ms_median": 4.324,
+          "devices": 12,
           "subcircuits": 0,
-          "bytes": 732,
-          "sha256": "0686bc449bbc7328e73b9426de72db7c138990b8aeb0be71323c5421048834cd",
+          "bytes": 748,
+          "sha256": "6be66c435f0db1d9b82ef1150e33cfbbfc52acd278b50163963888f3faa3eec7",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "ngspice": {
-          "median_ms": 8.011,
-          "p95_ms": 8.874,
-          "internal_wall_ms_median": 4.445,
-          "devices": 11,
+          "median_ms": 8.905,
+          "p95_ms": 9.972,
+          "internal_wall_ms_median": 4.457,
+          "devices": 12,
           "subcircuits": 0,
-          "bytes": 730,
-          "sha256": "4a1d88561ffd52287b004d1a956ec5d146fd0da3d748bb6efa2499da8d66c40b",
+          "bytes": 750,
+          "sha256": "da55ad20ff4685af1c7761c4e2cb20217f4787cd29f28172563f5a305e8566df",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "cdl": {
-          "median_ms": 7.935,
-          "p95_ms": 10.199,
-          "internal_wall_ms_median": 4.346,
+          "median_ms": 8.017,
+          "p95_ms": 9.956,
+          "internal_wall_ms_median": 4.338,
           "devices": 7,
           "subcircuits": 1,
           "bytes": 516,
@@ -144,25 +144,25 @@
           "compute": "CPU (0% GPU)"
         },
         "spectre": {
-          "median_ms": 7.932,
-          "p95_ms": 8.139,
-          "internal_wall_ms_median": 4.176,
-          "devices": 11,
+          "median_ms": 9.071,
+          "p95_ms": 14.905,
+          "internal_wall_ms_median": 4.491,
+          "devices": 12,
           "subcircuits": 0,
-          "bytes": 825,
-          "sha256": "225cdf8875a9e179614d6ad1874e35bf123fe640fcf36bed02e550b4e0b5ad16",
+          "bytes": 851,
+          "sha256": "0df63a245db0ffd8644721faac1f842ddca1a6fb976fa945a17e4096f41573a8",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "verilog": {
-          "median_ms": 7.984,
-          "p95_ms": 8.096,
-          "internal_wall_ms_median": 4.293,
-          "devices": 11,
+          "median_ms": 8.993,
+          "p95_ms": 9.007,
+          "internal_wall_ms_median": 4.348,
+          "devices": 12,
           "subcircuits": 0,
-          "bytes": 653,
-          "sha256": "19d5db5f196073b265ba95a6ffbb48f297d24a10bb508d139281b7d970a2261d",
+          "bytes": 695,
+          "sha256": "a1ba3e9b7f52f3e655ef367c53e1f96fed2fb9c6c4ef515dbaad6ab3f2338117",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
@@ -170,33 +170,33 @@
       },
       "folded_cascode_ota": {
         "rustspice": {
-          "median_ms": 8.026,
-          "p95_ms": 9.796,
-          "internal_wall_ms_median": 4.254,
-          "devices": 21,
+          "median_ms": 8.969,
+          "p95_ms": 9.552,
+          "internal_wall_ms_median": 4.537,
+          "devices": 22,
           "subcircuits": 0,
-          "bytes": 1331,
-          "sha256": "30c348e0e450fbb751f915fa24ad286b46c5b41094b01143e6107120e845db45",
+          "bytes": 1347,
+          "sha256": "354401022b669a6918aefdc5a6188fa235bddae78eff8b466ab7dab2685b5723",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "ngspice": {
-          "median_ms": 7.972,
-          "p95_ms": 8.582,
-          "internal_wall_ms_median": 4.3,
-          "devices": 21,
+          "median_ms": 8.987,
+          "p95_ms": 9.964,
+          "internal_wall_ms_median": 4.593,
+          "devices": 22,
           "subcircuits": 0,
-          "bytes": 1329,
-          "sha256": "133979ec8f7e964e533a42d9511abc7e3f0e9ec0973623ebabd133954b46eefe",
+          "bytes": 1345,
+          "sha256": "f067a6f1aa61095361298365941ff759630fb97041dde5e83cd00e68e7697c49",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "cdl": {
-          "median_ms": 8.035,
-          "p95_ms": 9.018,
-          "internal_wall_ms_median": 4.154,
+          "median_ms": 8.899,
+          "p95_ms": 9.137,
+          "internal_wall_ms_median": 4.343,
           "devices": 15,
           "subcircuits": 1,
           "bytes": 1032,
@@ -206,25 +206,25 @@
           "compute": "CPU (0% GPU)"
         },
         "spectre": {
-          "median_ms": 8.021,
-          "p95_ms": 8.116,
-          "internal_wall_ms_median": 4.3,
-          "devices": 21,
+          "median_ms": 8.752,
+          "p95_ms": 8.888,
+          "internal_wall_ms_median": 4.272,
+          "devices": 22,
           "subcircuits": 0,
-          "bytes": 1400,
-          "sha256": "3dc199edb5439e565a795093331d25d622631cec5e35e31e701e0a3e7b8f3356",
+          "bytes": 1426,
+          "sha256": "cd92e878f568cdfc258a6fd7a0d9ce0b5b640b6c49e3561d1b660ed7daf76b87",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "verilog": {
-          "median_ms": 7.974,
-          "p95_ms": 9.086,
-          "internal_wall_ms_median": 4.429,
-          "devices": 21,
+          "median_ms": 8.886,
+          "p95_ms": 9.034,
+          "internal_wall_ms_median": 4.53,
+          "devices": 22,
           "subcircuits": 0,
-          "bytes": 1243,
-          "sha256": "4104ebfab1753d4801aae51e138404c68596e1bf8ade5b68a81d015f969d982e",
+          "bytes": 1285,
+          "sha256": "cb2fbf520afa5d337f7b0850c356ec693d1c8186f4596e879a93febffd145b3b",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
@@ -232,13 +232,13 @@
       },
       "lna_28ghz_em": {
         "rustspice": {
-          "median_ms": 7.934,
-          "p95_ms": 9.155,
-          "internal_wall_ms_median": 4.206,
-          "devices": 12,
+          "median_ms": 8.945,
+          "p95_ms": 9.056,
+          "internal_wall_ms_median": 4.358,
+          "devices": 13,
           "subcircuits": 0,
-          "bytes": 519,
-          "sha256": "8cd9a8894a6d9911328554bf71b1c1051bef43ac121a7e148f9a3ac8c4e6f23c",
+          "bytes": 496,
+          "sha256": "cc3454863f3b400fcd140c5ccf44b3ecbdbc5891113e586eba234729ca8c22d0",
           "sha256_stable_across_runs": true,
           "diagnostics": [
             "RSCHEM_EM_NOMINAL"
@@ -246,13 +246,13 @@
           "compute": "CPU (0% GPU)"
         },
         "ngspice": {
-          "median_ms": 7.934,
-          "p95_ms": 8.021,
-          "internal_wall_ms_median": 4.103,
-          "devices": 12,
+          "median_ms": 8.867,
+          "p95_ms": 9.081,
+          "internal_wall_ms_median": 4.558,
+          "devices": 13,
           "subcircuits": 0,
-          "bytes": 507,
-          "sha256": "0c9273cbad4894aeade972e0c809cf58e58e031467db2cfd51a1d6d6badc2b9c",
+          "bytes": 516,
+          "sha256": "08b715800edbde4d218bff3098905b311de5e4511bb2736c83cb63d8ab24f5a3",
           "sha256_stable_across_runs": true,
           "diagnostics": [
             "RSCHEM_EM_NOMINAL"
@@ -260,25 +260,25 @@
           "compute": "CPU (0% GPU)"
         },
         "cdl": {
-          "median_ms": 7.963,
-          "p95_ms": 8.057,
-          "internal_wall_ms_median": 4.298,
+          "median_ms": 8.897,
+          "p95_ms": 9.974,
+          "internal_wall_ms_median": 4.486,
           "devices": 8,
           "subcircuits": 1,
-          "bytes": 430,
-          "sha256": "830861225cbafa6b09140d52bec511626704dedc1e12e336431568fc9b673b81",
+          "bytes": 366,
+          "sha256": "27836d7eb7f5d643bcca3a10d9822a2ec31b1a4227b7bd33b13897bdb5a97982",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "spectre": {
-          "median_ms": 7.961,
-          "p95_ms": 9.737,
-          "internal_wall_ms_median": 4.328,
-          "devices": 12,
+          "median_ms": 8.942,
+          "p95_ms": 9.014,
+          "internal_wall_ms_median": 4.622,
+          "devices": 13,
           "subcircuits": 0,
-          "bytes": 623,
-          "sha256": "890dc664ffc807f72560ca75b54aefcb08bc7a70d94c9fc2843468e962ddafa6",
+          "bytes": 636,
+          "sha256": "7739d57f47fdafedfaccf3259b7df2dfec8ee21f51f93c091f4ee48e074239fc",
           "sha256_stable_across_runs": true,
           "diagnostics": [
             "RSCHEM_EM_NOMINAL"
@@ -286,13 +286,13 @@
           "compute": "CPU (0% GPU)"
         },
         "verilog": {
-          "median_ms": 8.015,
-          "p95_ms": 8.655,
-          "internal_wall_ms_median": 4.147,
-          "devices": 12,
+          "median_ms": 8.851,
+          "p95_ms": 10.082,
+          "internal_wall_ms_median": 4.526,
+          "devices": 13,
           "subcircuits": 0,
-          "bytes": 604,
-          "sha256": "cb009b7732150b701ac373c33a590af4a6d00cccb3d893b401e065e46108fabd",
+          "bytes": 654,
+          "sha256": "f1920016187974adc87806c4feb003a7fb5c52563e4bb2fef7589e8e1e43e754",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
@@ -300,33 +300,33 @@
       },
       "ring_osc": {
         "rustspice": {
-          "median_ms": 7.922,
-          "p95_ms": 9.034,
-          "internal_wall_ms_median": 4.198,
-          "devices": 8,
+          "median_ms": 8.87,
+          "p95_ms": 8.938,
+          "internal_wall_ms_median": 4.487,
+          "devices": 9,
           "subcircuits": 1,
-          "bytes": 534,
-          "sha256": "6af10ddcb13f9db6623da94c74c47d4be1f0f4b8f297972e27ec4f0c0fe837af",
+          "bytes": 550,
+          "sha256": "b738ecc01596c410e4f96acd9d5e1de70b834b9d23d2f37ec85cfff4e8a1d56f",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "ngspice": {
-          "median_ms": 8.84,
-          "p95_ms": 9.099,
-          "internal_wall_ms_median": 4.075,
-          "devices": 8,
+          "median_ms": 8.946,
+          "p95_ms": 11.991,
+          "internal_wall_ms_median": 4.658,
+          "devices": 9,
           "subcircuits": 1,
-          "bytes": 532,
-          "sha256": "b0b59afc69667b9db6b60d73bee10cc679a3290d562aa0870e67fbec48ce0198",
+          "bytes": 548,
+          "sha256": "6f8eac1185b00d44de85dde98e7583eb0dd81529dda8541ef51a2588c7f0cd5a",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "cdl": {
-          "median_ms": 8.897,
-          "p95_ms": 9.014,
-          "internal_wall_ms_median": 4.303,
+          "median_ms": 8.936,
+          "p95_ms": 12.778,
+          "internal_wall_ms_median": 4.536,
           "devices": 7,
           "subcircuits": 2,
           "bytes": 495,
@@ -336,25 +336,25 @@
           "compute": "CPU (0% GPU)"
         },
         "spectre": {
-          "median_ms": 8.01,
-          "p95_ms": 8.939,
-          "internal_wall_ms_median": 4.177,
-          "devices": 8,
+          "median_ms": 9.072,
+          "p95_ms": 9.73,
+          "internal_wall_ms_median": 4.483,
+          "devices": 9,
           "subcircuits": 1,
-          "bytes": 550,
-          "sha256": "4a6436c396085b803be6edfb0cb50718eb3b880afbd64bd77a655be4a4d7fff6",
+          "bytes": 576,
+          "sha256": "ef36450a2b6be098f4438da1c7c32755d05a2c77d793898dc1141560d611f6d8",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
         },
         "verilog": {
-          "median_ms": 7.879,
-          "p95_ms": 8.13,
-          "internal_wall_ms_median": 4.327,
-          "devices": 8,
+          "median_ms": 8.928,
+          "p95_ms": 9.924,
+          "internal_wall_ms_median": 4.577,
+          "devices": 9,
           "subcircuits": 1,
-          "bytes": 606,
-          "sha256": "9f146c834985a808c1c545274d81a5e8de1b9c84e4b09bd61319e2a070d3dd7d",
+          "bytes": 648,
+          "sha256": "15cd270c8985438d81dd215f3646576cc8b9c0b5989de56813c6d18fe32f2efb",
           "sha256_stable_across_runs": true,
           "diagnostics": [],
           "compute": "CPU (0% GPU)"
@@ -369,38 +369,38 @@
       "diff_amp": {
         "svg": {
           "runs": 7,
-          "median_ms": 4.32,
-          "min_ms": 3.985,
-          "max_ms": 4.852,
-          "p95_ms": 4.852,
-          "internal_wall_ms_median": 0.806,
+          "median_ms": 5.278,
+          "min_ms": 4.858,
+          "max_ms": 5.774,
+          "p95_ms": 5.774,
+          "internal_wall_ms_median": 1.253,
           "compute": "CPU (0% GPU)",
-          "output_bytes": 232949,
-          "output_sha256": "c23ae1655a5716a2283c7def66e81d44f9f64da830783ce0923b4f251d46522f",
+          "output_bytes": 255686,
+          "output_sha256": "6f3990e04efe208a8a0aacc360af4cc9417f9161874c3ee64971d5cc2444374e",
           "output_sha256_stable_across_runs": true
         },
         "pdf": {
           "runs": 7,
-          "median_ms": 4.385,
-          "min_ms": 4.058,
-          "max_ms": 4.699,
-          "p95_ms": 4.699,
-          "internal_wall_ms_median": 0.991,
+          "median_ms": 4.977,
+          "min_ms": 4.529,
+          "max_ms": 5.659,
+          "p95_ms": 5.659,
+          "internal_wall_ms_median": 1.44,
           "compute": "CPU (0% GPU)",
-          "output_bytes": 555322,
-          "output_sha256": "c420d62a1a6054ac6c7eb5a186e6448b9f78b1ee7eea4c9fd8fc550ab244bfc4",
+          "output_bytes": 605740,
+          "output_sha256": "337319acdf1bbfde6aba93f1b25e0b88cfd2834e11a44d4c2b80b05bb5ca2b6f",
           "output_sha256_stable_across_runs": true
         },
         "png_4k": {
           "runs": 7,
-          "median_ms": 10.3,
-          "min_ms": 9.72,
-          "max_ms": 10.828,
-          "p95_ms": 10.828,
-          "internal_wall_ms_median": 6.029,
+          "median_ms": 10.825,
+          "min_ms": 9.979,
+          "max_ms": 11.103,
+          "p95_ms": 11.103,
+          "internal_wall_ms_median": 6.408,
           "compute": "CPU (0% GPU)",
-          "output_bytes": 869665,
-          "output_sha256": "3f302d5b5c92909e6a12fada6ef3d09c91e4ecbdbb873adcce0d1c539fe42c02",
+          "output_bytes": 912353,
+          "output_sha256": "b8773ab678551ee78f77a93c54390415af97c658aa3d43b6216333dc34a71a65",
           "output_sha256_stable_across_runs": true,
           "pixels": "3840x2160"
         }
@@ -408,38 +408,38 @@
       "lna_28ghz_em": {
         "svg": {
           "runs": 7,
-          "median_ms": 4.261,
-          "min_ms": 4.23,
-          "max_ms": 4.916,
-          "p95_ms": 4.916,
-          "internal_wall_ms_median": 0.816,
+          "median_ms": 4.526,
+          "min_ms": 4.388,
+          "max_ms": 5.319,
+          "p95_ms": 5.319,
+          "internal_wall_ms_median": 1.098,
           "compute": "CPU (0% GPU)",
-          "output_bytes": 258089,
-          "output_sha256": "6710f564a6ef9b308e4c1eeb7838d2207bad50481c7a002a074a75e35124966a",
+          "output_bytes": 279797,
+          "output_sha256": "1aa62afdeb42a822addd968ffaa945f81d3eadb3f24e028fd9a0ac1b572cd0b1",
           "output_sha256_stable_across_runs": true
         },
         "pdf": {
           "runs": 7,
-          "median_ms": 4.543,
-          "min_ms": 4.442,
+          "median_ms": 4.729,
+          "min_ms": 4.597,
           "max_ms": 4.982,
           "p95_ms": 4.982,
-          "internal_wall_ms_median": 1.065,
+          "internal_wall_ms_median": 1.37,
           "compute": "CPU (0% GPU)",
-          "output_bytes": 585856,
-          "output_sha256": "a7e9da6c2d36228b76ab801fc949d7f330e6c02561c2d2efb389a9f6c62af371",
+          "output_bytes": 649099,
+          "output_sha256": "067900df89bfffed771891d069ce6482aba66a34cb9ea18f61dc5a2cea8499fb",
           "output_sha256_stable_across_runs": true
         },
         "png_4k": {
           "runs": 7,
-          "median_ms": 10.397,
-          "min_ms": 9.707,
-          "max_ms": 11.086,
-          "p95_ms": 11.086,
-          "internal_wall_ms_median": 6.179,
+          "median_ms": 10.593,
+          "min_ms": 10.072,
+          "max_ms": 15.742,
+          "p95_ms": 15.742,
+          "internal_wall_ms_median": 6.426,
           "compute": "CPU (0% GPU)",
-          "output_bytes": 927683,
-          "output_sha256": "419d4996121e1c5c9d4f10b7b4a2a500fc6b7a22c2073757c63670095d0c271f",
+          "output_bytes": 955512,
+          "output_sha256": "b69ddf4b0a28a6209a83f1c6cb25ad983abfc05c51dfd997d55b110968560746",
           "output_sha256_stable_across_runs": true,
           "pixels": "3840x2160"
         }
@@ -459,51 +459,51 @@
     "resolution": "3024x1964",
     "frames_per_scale": 600,
     "theme": "paper-light",
-    "process_wall_ms": 4297.0,
+    "process_wall_ms": 4009.3,
     "scales": {
       "100": {
         "instances": 103,
         "hierarchical_blocks": 3,
         "primitives": 8110,
-        "build_ms": 4.918,
-        "upload_ms": 0.348,
-        "p50_ms": 0.2863,
-        "p95_ms": 0.3537,
-        "mean_ms": 0.3166,
-        "fps_p50": 3492.9
+        "build_ms": 3.872,
+        "upload_ms": 0.385,
+        "p50_ms": 0.3433,
+        "p95_ms": 0.8135,
+        "mean_ms": 0.4668,
+        "fps_p50": 2912.6
       },
       "1000": {
         "instances": 1009,
         "hierarchical_blocks": 9,
         "primitives": 87559,
-        "build_ms": 57.333,
-        "upload_ms": 1.017,
-        "p50_ms": 0.5115,
-        "p95_ms": 0.5787,
-        "mean_ms": 0.5355,
-        "fps_p50": 1955.2
+        "build_ms": 46.76,
+        "upload_ms": 0.875,
+        "p50_ms": 0.5155,
+        "p95_ms": 0.5771,
+        "mean_ms": 0.5276,
+        "fps_p50": 1939.7
       },
       "10000": {
         "instances": 10027,
         "hierarchical_blocks": 27,
         "primitives": 960835,
-        "build_ms": 645.024,
-        "upload_ms": 14.446,
-        "p50_ms": 0.6826,
-        "p95_ms": 0.7755,
-        "mean_ms": 0.7209,
-        "fps_p50": 1464.9
+        "build_ms": 537.907,
+        "upload_ms": 10.433,
+        "p50_ms": 0.6833,
+        "p95_ms": 0.7387,
+        "mean_ms": 0.7092,
+        "fps_p50": 1463.4
       },
       "25000": {
         "instances": 25043,
         "hierarchical_blocks": 43,
         "primitives": 2487679,
-        "build_ms": 1682.385,
-        "upload_ms": 71.842,
-        "p50_ms": 1.287,
-        "p95_ms": 1.6634,
-        "mean_ms": 1.3796,
-        "fps_p50": 777.0
+        "build_ms": 1406.335,
+        "upload_ms": 30.3,
+        "p50_ms": 1.304,
+        "p95_ms": 2.3581,
+        "mean_ms": 1.5241,
+        "fps_p50": 766.9
       }
     },
     "gates_p50_ms": {
@@ -515,11 +515,11 @@
     "bode_rc_rustspice": {
       "svg": {
         "runs": 7,
-        "median_ms": 5.607,
-        "min_ms": 5.262,
-        "max_ms": 7.741,
-        "p95_ms": 7.741,
-        "internal_wall_ms_median": 0.681,
+        "median_ms": 3.835,
+        "min_ms": 3.722,
+        "max_ms": 4.326,
+        "p95_ms": 4.326,
+        "internal_wall_ms_median": 0.415,
         "compute": "CPU (0% GPU)",
         "output_bytes": 49692,
         "output_sha256": "3a29f5be1cc133748505f45cafbe3cfb035ef8ca32f5d84fcd8c07adfbd0d38d",
@@ -529,11 +529,11 @@
       "dc_gain_db": -0.000171,
       "pdf": {
         "runs": 7,
-        "median_ms": 5.008,
-        "min_ms": 4.883,
-        "max_ms": 5.891,
-        "p95_ms": 5.891,
-        "internal_wall_ms_median": 0.595,
+        "median_ms": 3.621,
+        "min_ms": 3.547,
+        "max_ms": 3.856,
+        "p95_ms": 3.856,
+        "internal_wall_ms_median": 0.423,
         "compute": "CPU (0% GPU)",
         "output_bytes": 82243,
         "output_sha256": "fab5fdc5a0e2948298db08bac3e13ef72aad9b04ffdc7c718869e88f80a46f36",
@@ -541,11 +541,11 @@
       },
       "png": {
         "runs": 7,
-        "median_ms": 12.642,
-        "min_ms": 11.522,
-        "max_ms": 13.632,
-        "p95_ms": 13.632,
-        "internal_wall_ms_median": 7.951,
+        "median_ms": 10.22,
+        "min_ms": 10.067,
+        "max_ms": 10.684,
+        "p95_ms": 10.684,
+        "internal_wall_ms_median": 6.697,
         "compute": "CPU (0% GPU)",
         "output_bytes": 56167,
         "output_sha256": "8cc28714911f7c51ebe7818f12b9fd94be03d250dd7c3658e8a106930392042d",
@@ -558,11 +558,11 @@
     "smith_28ghz_rustems_l_b": {
       "svg": {
         "runs": 7,
-        "median_ms": 4.016,
-        "min_ms": 3.741,
-        "max_ms": 4.815,
-        "p95_ms": 4.815,
-        "internal_wall_ms_median": 0.443,
+        "median_ms": 3.728,
+        "min_ms": 3.39,
+        "max_ms": 4.444,
+        "p95_ms": 4.444,
+        "internal_wall_ms_median": 0.407,
         "compute": "CPU (0% GPU)",
         "output_bytes": 81310,
         "output_sha256": "dcf6d2c10f21ef12682f0a7ab6063eeac8682fbfc09980b862757fe6c8bbd7fc",
@@ -571,11 +571,11 @@
       "points_per_trace": 21,
       "pdf": {
         "runs": 7,
-        "median_ms": 4.006,
-        "min_ms": 3.903,
-        "max_ms": 4.347,
-        "p95_ms": 4.347,
-        "internal_wall_ms_median": 0.398,
+        "median_ms": 3.724,
+        "min_ms": 3.573,
+        "max_ms": 4.112,
+        "p95_ms": 4.112,
+        "internal_wall_ms_median": 0.356,
         "compute": "CPU (0% GPU)",
         "output_bytes": 114759,
         "output_sha256": "b8d8a47769e640b712a78255c012ef3c95df37c297c244e687d77849a8ad42e3",
@@ -583,11 +583,11 @@
       },
       "png": {
         "runs": 7,
-        "median_ms": 18.453,
-        "min_ms": 17.865,
-        "max_ms": 18.958,
-        "p95_ms": 18.958,
-        "internal_wall_ms_median": 14.349,
+        "median_ms": 17.225,
+        "min_ms": 17.132,
+        "max_ms": 17.782,
+        "p95_ms": 17.782,
+        "internal_wall_ms_median": 13.77,
         "compute": "CPU (0% GPU)",
         "output_bytes": 220146,
         "output_sha256": "cbfeb31d4017051733e1bca09e211a1139b5b8a5e2068cf7a60fc75537598b33",
@@ -602,25 +602,25 @@
       "points": 10000000,
       "zoom_pan_frames_per_invocation": 200,
       "viewport_columns": 1200,
-      "mipmap_build_ms_median": 13.571,
-      "first_frame_ms_median": 13.779,
-      "zoom_pan_query_plus_svg_median_ms": 0.1717,
-      "zoom_pan_fps_median": 5825.2,
+      "mipmap_build_ms_median": 18.874,
+      "first_frame_ms_median": 19.09,
+      "zoom_pan_query_plus_svg_median_ms": 0.173,
+      "zoom_pan_fps_median": 5779.0,
       "samples": {
         "build_ms": [
-          13.690833,
-          13.217459,
-          13.571458
+          20.417292,
+          18.874334,
+          17.789667
         ],
         "first_frame_ms": [
-          14.115,
-          13.425875,
-          13.778833
+          20.826917,
+          19.090209,
+          18.004292
         ],
         "zoom_median_ms": [
-          0.171666,
-          0.170188,
-          0.172501
+          0.1955,
+          0.171834,
+          0.173041
         ]
       },
       "gates": {
@@ -634,98 +634,98 @@
       "compute": "CPU (0% GPU)",
       "source": "crates/rustschem-app/tests/phase5_state_tuner.rs::interactive_tuner_20_step_latency_under_50ms_and_cancel (3 invocations)",
       "what": "TunerSession::run_sync_step: param edit -> netlist -> real RustSpice OP -> raw parse",
-      "p50_ms_median": 7.886,
-      "p95_ms_median": 8.028,
+      "p50_ms_median": 7.939,
+      "p95_ms_median": 9.018,
       "samples_p50_ms": [
-        7.886,
-        7.85,
-        7.914
+        7.919,
+        7.939,
+        8.007
       ],
-      "async_submit_us_median": 101.6,
-      "retrigger_cancel_submit_us_median": 48.0,
+      "async_submit_us_median": 112.8,
+      "retrigger_cancel_submit_us_median": 63.9,
       "gate_p50_ms": 50.0
     },
     "cli_20_step": {
       "compute": "CPU (0% GPU)",
       "what": "20 sequential `rustschem sim divider.rschem --param R2.r=<1.1k..3k> --analysis op` processes (spawn + netlist + RustSpice + raw parse)",
-      "p50_ms": 39.709,
-      "p95_ms": 45.987,
-      "max_ms": 52.071,
+      "p50_ms": 16.882,
+      "p95_ms": 19.851,
+      "max_ms": 19.946,
       "max_abs_err_vs_analytic_v": 2.22e-16
     }
   },
   "agent_loop": {
     "erc_diff_amp": {
       "runs": 7,
-      "median_ms": 3.708,
-      "min_ms": 3.494,
-      "max_ms": 4.642,
-      "p95_ms": 4.642,
-      "internal_wall_ms_median": 0.235,
+      "median_ms": 4.536,
+      "min_ms": 3.748,
+      "max_ms": 5.164,
+      "p95_ms": 5.164,
+      "internal_wall_ms_median": 0.347,
       "compute": "CPU (0% GPU)",
       "errors": 0,
       "warnings": 0
     },
     "erc_folded_cascode_ota": {
       "runs": 7,
-      "median_ms": 3.591,
-      "min_ms": 3.471,
-      "max_ms": 3.696,
-      "p95_ms": 3.696,
-      "internal_wall_ms_median": 0.27,
+      "median_ms": 4.214,
+      "min_ms": 3.847,
+      "max_ms": 5.084,
+      "p95_ms": 5.084,
+      "internal_wall_ms_median": 0.379,
       "compute": "CPU (0% GPU)",
       "errors": 0,
       "warnings": 0
     },
     "erc_bandgap": {
       "runs": 7,
-      "median_ms": 3.604,
-      "min_ms": 3.313,
-      "max_ms": 6.088,
-      "p95_ms": 6.088,
-      "internal_wall_ms_median": 0.228,
+      "median_ms": 4.369,
+      "min_ms": 3.793,
+      "max_ms": 6.898,
+      "p95_ms": 6.898,
+      "internal_wall_ms_median": 0.338,
       "compute": "CPU (0% GPU)",
       "errors": 0,
       "warnings": 0
     },
     "erc_ring_osc": {
       "runs": 7,
-      "median_ms": 3.421,
-      "min_ms": 3.336,
-      "max_ms": 3.505,
-      "p95_ms": 3.505,
-      "internal_wall_ms_median": 0.194,
+      "median_ms": 4.288,
+      "min_ms": 3.989,
+      "max_ms": 4.503,
+      "p95_ms": 4.503,
+      "internal_wall_ms_median": 0.291,
       "compute": "CPU (0% GPU)",
       "errors": 0,
       "warnings": 0
     },
     "erc_lna_28ghz_em": {
       "runs": 7,
-      "median_ms": 3.431,
-      "min_ms": 3.35,
-      "max_ms": 3.54,
-      "p95_ms": 3.54,
-      "internal_wall_ms_median": 0.205,
+      "median_ms": 3.904,
+      "min_ms": 3.477,
+      "max_ms": 4.454,
+      "p95_ms": 4.454,
+      "internal_wall_ms_median": 0.298,
       "compute": "CPU (0% GPU)",
       "errors": 0,
       "warnings": 0
     },
     "auto_layout_diff_amp": {
       "runs": 7,
-      "median_ms": 8.094,
-      "min_ms": 7.863,
-      "max_ms": 9.906,
-      "p95_ms": 9.906,
-      "internal_wall_ms_median": 4.617,
+      "median_ms": 9.129,
+      "min_ms": 8.55,
+      "max_ms": 10.047,
+      "p95_ms": 10.047,
+      "internal_wall_ms_median": 5.11,
       "compute": "CPU (0% GPU)"
     },
     "auto_layout_folded_cascode_ota": {
       "runs": 7,
-      "median_ms": 9.181,
-      "min_ms": 8.955,
-      "max_ms": 10.021,
-      "p95_ms": 10.021,
-      "internal_wall_ms_median": 5.473,
+      "median_ms": 10.029,
+      "min_ms": 9.779,
+      "max_ms": 11.09,
+      "p95_ms": 11.09,
+      "internal_wall_ms_median": 5.774,
       "compute": "CPU (0% GPU)"
     }
   },
@@ -741,31 +741,31 @@
       "wall_ms": {
         "rustschem_sim_backend_rustspice": {
           "runs": 7,
-          "median_ms": 37.815,
-          "min_ms": 36.977,
-          "max_ms": 39.604,
-          "p95_ms": 39.604
+          "median_ms": 16.538,
+          "min_ms": 15.203,
+          "max_ms": 18.519,
+          "p95_ms": 18.519
         },
         "rustschem_sim_backend_ngspice": {
           "runs": 7,
-          "median_ms": 22.97,
-          "min_ms": 21.818,
-          "max_ms": 30.685,
-          "p95_ms": 30.685
+          "median_ms": 24.475,
+          "min_ms": 23.331,
+          "max_ms": 25.467,
+          "p95_ms": 25.467
         },
         "direct_ngspice_b": {
           "runs": 7,
-          "median_ms": 15.87,
-          "min_ms": 14.182,
-          "max_ms": 16.052,
-          "p95_ms": 16.052
+          "median_ms": 13.118,
+          "min_ms": 12.955,
+          "max_ms": 15.908,
+          "p95_ms": 15.908
         },
         "direct_rustspice_run": {
           "runs": 7,
-          "median_ms": 27.457,
-          "min_ms": 27.083,
-          "max_ms": 28.28,
-          "p95_ms": 28.28
+          "median_ms": 4.843,
+          "min_ms": 4.65,
+          "max_ms": 5.041,
+          "p95_ms": 5.041
         }
       },
       "agreement": {
@@ -796,73 +796,73 @@
       "wall_ms": {
         "qucs_s_netlist_ngspice": {
           "runs": 7,
-          "median_ms": 117.11,
-          "min_ms": 111.746,
-          "max_ms": 131.431,
-          "p95_ms": 131.431
+          "median_ms": 118.61,
+          "min_ms": 113.358,
+          "max_ms": 136.175,
+          "p95_ms": 136.175
         },
         "qucs_s_print_svg": {
           "runs": 7,
-          "median_ms": 115.326,
-          "min_ms": 111.984,
-          "max_ms": 172.837,
-          "p95_ms": 172.837
+          "median_ms": 115.942,
+          "min_ms": 112.562,
+          "max_ms": 132.669,
+          "p95_ms": 132.669
         },
         "qucs_s_print_png": {
           "runs": 7,
-          "median_ms": 125.293,
-          "min_ms": 120.258,
-          "max_ms": 133.549,
-          "p95_ms": 133.549
+          "median_ms": 125.038,
+          "min_ms": 120.355,
+          "max_ms": 135.752,
+          "p95_ms": 135.752
         },
         "qucs_s_print_pdf": {
           "runs": 7,
-          "median_ms": 133.196,
-          "min_ms": 126.1,
-          "max_ms": 152.841,
-          "p95_ms": 152.841
+          "median_ms": 142.541,
+          "min_ms": 128.134,
+          "max_ms": 207.277,
+          "p95_ms": 207.277
         },
         "rustschem_import_qucs": {
           "runs": 7,
-          "median_ms": 10.194,
-          "min_ms": 9.506,
-          "max_ms": 12.528,
-          "p95_ms": 12.528
+          "median_ms": 10.246,
+          "min_ms": 9.412,
+          "max_ms": 11.27,
+          "p95_ms": 11.27
         },
         "rustschem_netlist_ngspice": {
           "runs": 7,
-          "median_ms": 7.851,
-          "min_ms": 7.41,
-          "max_ms": 9.896,
-          "p95_ms": 9.896
+          "median_ms": 9.06,
+          "min_ms": 8.088,
+          "max_ms": 9.828,
+          "p95_ms": 9.828
         },
         "rustschem_render_svg": {
           "runs": 7,
-          "median_ms": 4.39,
-          "min_ms": 4.122,
-          "max_ms": 5.149,
-          "p95_ms": 5.149
+          "median_ms": 5.257,
+          "min_ms": 4.252,
+          "max_ms": 6.029,
+          "p95_ms": 6.029
         },
         "rustschem_render_png": {
           "runs": 7,
-          "median_ms": 6.778,
-          "min_ms": 6.425,
-          "max_ms": 7.53,
-          "p95_ms": 7.53
+          "median_ms": 7.615,
+          "min_ms": 6.483,
+          "max_ms": 8.694,
+          "p95_ms": 8.694
         },
         "rustschem_render_pdf": {
           "runs": 7,
-          "median_ms": 4.566,
-          "min_ms": 4.433,
-          "max_ms": 5.354,
-          "p95_ms": 5.354
+          "median_ms": 5.143,
+          "min_ms": 4.504,
+          "max_ms": 5.935,
+          "p95_ms": 5.935
         }
       },
       "outputs": {
         "qucs_s_png_pixels": "567x478",
         "rustschem_png_pixels": "2400x1600",
         "qucs_s_svg_bytes": 61701,
-        "rustschem_svg_bytes": 157567
+        "rustschem_svg_bytes": 160237
       },
       "netlist_crosscheck": {
         "qucs_s_elements": [
@@ -905,38 +905,5 @@
       "comparison": null
     }
   },
-  "doc_assets": {
-    "diff_amp_paper_light.png": {
-      "reencoded": "RGBA->RGB (alpha fully opaque), zlib level 9, pixels verified identical",
-      "renderer_bytes": 391242,
-      "source": "rustschem render fixtures/canonical/diff_amp.rschem --theme paper-light",
-      "pixels": "1800x1125",
-      "bytes": 134786,
-      "sha256": "82b3de73050b8dc7d7bee5d39e82f9f04c3d6f585714b86996f291df10f92cf1"
-    },
-    "lna_28ghz_em_paper_light.png": {
-      "reencoded": "RGBA->RGB (alpha fully opaque), zlib level 9, pixels verified identical",
-      "renderer_bytes": 422090,
-      "source": "rustschem render fixtures/canonical/lna_28ghz_em.rschem --theme paper-light",
-      "pixels": "1800x1125",
-      "bytes": 148334,
-      "sha256": "647e73e4724f27a93a219ac4226ffe33fd5c9c9786503490a4c03ee64431895d"
-    },
-    "bode_paper_light.png": {
-      "reencoded": "RGBA->RGB (alpha fully opaque), zlib level 9, pixels verified identical",
-      "renderer_bytes": 59503,
-      "source": "rustschem plot <RustSpice rc_lowpass.raw> --kind bode",
-      "pixels": "1200x720",
-      "bytes": 46612,
-      "sha256": "8cf6eedca43062e5deea1e3e76e42c695f679fa32e920224d026562425e137bd"
-    },
-    "smith_28ghz_paper_light.png": {
-      "reencoded": "RGBA->RGB (alpha fully opaque), zlib level 9, pixels verified identical",
-      "renderer_bytes": 222782,
-      "source": "rustschem plot <RustEMS L_b.s2p> --kind smith",
-      "pixels": "1200x720",
-      "bytes": 157965,
-      "sha256": "72b08a1a3730aaa0295fbdbc327a63c2cb10b3cc8465124bbdfedb77877a9a25"
-    }
-  }
+  "doc_assets": {}
 }

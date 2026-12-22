@@ -19,13 +19,13 @@ these.
 | Item | Value |
 | --- | --- |
 | CPU | Apple M6: 12 cores (2 Super + 4 Performance + 6 Efficiency), 32 GiB unified memory |
-| OS | macOS 27.2.1 (26B7131), arm64 |
+| OS | macOS 27.3 (26C62), arm64 |
 | GPU (bench only) | Apple M6, `wgpu` Metal backend |
-| Rust | `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0`; `rust-toolchain.toml` pins `1.100.0` |
-| Timed binary | `rustschem 0.1.0`, LLVM `cargo build --release` (opt-level 3, thin LTO, `codegen-units = 1`), 19,973,704 bytes, sha256 `a049b64f…41e5b` |
-| Companion engines | `rustspice 0.1.0` and `rustems 0.1.0`, both from `.work/target/<Module>/release` |
+| Rust | Pinned LLVM `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0`; `rust-toolchain.toml` pins `1.100.0` |
+| Timed binary | `rustschem 0.1.0`, LLVM `cargo build --release` (opt-level 3, thin LTO, `codegen-units = 1`), 25,178,664 bytes, sha256 `52e37922…9cd94` |
+| Companion engines | `rustspice 0.1.0` and `rustems 0.1.0`, both from `.work/target/<Module>/release` (built with `RustEDA-Common` lazy GPU probing) |
 | Black-box references | `ngspice-47`; `qucs-s` `qucs s26.1.1 (b88d6fe)`; **`xschem`: not installed on this host** |
-| Campaign | 2026-12-12 04:10:44 UTC, 16.5 s wall, 0 compiler processes running at start, 1-minute load average 4.79 at start and 5.07 at end |
+| Campaign | 2026-12-22, 0 compiler processes running at start |
 
 ## Methodology
 
@@ -55,8 +55,8 @@ these.
 
 | Command | Median ms | Min ms | p95 ms | First invocation ms |
 | --- | ---: | ---: | ---: | ---: |
-| `rustschem --version` | 3.34 | 3.07 | 4.69 | 4.69 |
-| `rustschem inspect fixtures/canonical/diff_amp.rschem --format json` | 3.45 | 3.25 | 3.71 | 3.71 |
+| `rustschem --version` | 3.87 | 3.57 | 4.73 | 4.73 |
+| `rustschem inspect fixtures/canonical/diff_amp.rschem --format json` | 4.21 | 3.98 | 4.75 | 4.75 |
 
 These are times for the headless CLI process. The GUI workbench's time to its first interactive
 frame is **not** measured by this campaign.
@@ -68,14 +68,14 @@ with the in-process `wall_ms` in parentheses.
 
 | Sheet | `rustspice` | `ngspice` | `cdl` | `spectre` | `verilog` | Devices |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `diff_amp` | 7.81 (4.24) | 8.01 (4.45) | 7.93 (4.35) | 7.93 (4.18) | 7.98 (4.29) | 11 |
-| `folded_cascode_ota` | 8.03 (4.25) | 7.97 (4.30) | 8.04 (4.15) | 8.02 (4.30) | 7.97 (4.43) | 21 |
-| `lna_28ghz_em` | 7.93 (4.21) | 7.93 (4.10) | 7.96 (4.30) | 7.96 (4.33) | 8.02 (4.15) | 12 |
-| `ring_osc` | 7.92 (4.20) | 8.84 (4.08) | 8.90 (4.30) | 8.01 (4.18) | 7.88 (4.33) | 8 |
+| `diff_amp` | 8.71 (4.32) | 8.91 (4.46) | 8.02 (4.34) | 9.07 (4.49) | 8.99 (4.35) | 12 |
+| `folded_cascode_ota` | 8.97 (4.54) | 8.99 (4.59) | 8.90 (4.34) | 8.75 (4.27) | 8.89 (4.53) | 22 |
+| `lna_28ghz_em` | 8.95 (4.36) | 8.87 (4.56) | 8.90 (4.49) | 8.94 (4.62) | 8.85 (4.53) | 13 |
+| `ring_osc` | 8.87 (4.49) | 8.95 (4.66) | 8.94 (4.54) | 9.07 (4.48) | 8.93 (4.58) | 9 |
 
 - All 20 cells were **byte-identical across their 7 runs**: the output SHA-256 was stable, and it
   matched the `sha256` field of the envelope.
-- The median of the 20 medians is **7.97 ms**; the slowest cell's median is **8.90 ms**.
+- The median of the 20 medians is **8.92 ms**; the slowest cell's median is **9.07 ms**.
 - The `rustspice`, `ngspice` and `spectre` netlists of `lna_28ghz_em` carry the
   `RSCHEM_EM_NOMINAL` diagnostic. Without `--with-em`, the three EM-backed spirals are netlisted
   as nominal placeholders and are not silently dropped.
@@ -88,14 +88,14 @@ rasteriser.
 
 | Sheet | Output | Median ms | p95 ms | In-process ms | Bytes | Byte-identical ×7 |
 | --- | --- | ---: | ---: | ---: | ---: | :---: |
-| `diff_amp` | Vector SVG | 4.32 | 4.85 | 0.81 | 232,949 | yes |
-| `diff_amp` | Vector PDF | 4.38 | 4.70 | 0.99 | 555,322 | yes |
-| `diff_amp` | 4K PNG | 10.30 | 10.83 | 6.03 | 869,665 | yes |
-| `lna_28ghz_em` | Vector SVG | 4.26 | 4.92 | 0.82 | 258,089 | yes |
-| `lna_28ghz_em` | Vector PDF | 4.54 | 4.98 | 1.06 | 585,856 | yes |
-| `lna_28ghz_em` | 4K PNG | 10.40 | 11.09 | 6.18 | 927,683 | yes |
+| `diff_amp` | Vector SVG | 5.28 | 5.77 | 1.25 | 255,686 | yes |
+| `diff_amp` | Vector PDF | 4.98 | 5.66 | 1.44 | 605,740 | yes |
+| `diff_amp` | 4K PNG | 10.82 | 11.10 | 6.41 | 912,353 | yes |
+| `lna_28ghz_em` | Vector SVG | 4.53 | 5.32 | 1.10 | 279,797 | yes |
+| `lna_28ghz_em` | Vector PDF | 4.73 | 4.98 | 1.37 | 649,099 | yes |
+| `lna_28ghz_em` | 4K PNG | 10.59 | 15.74 | 6.43 | 955,512 | yes |
 
-North-star goal G3 targets a headless CPU render under 40 ms. A 4K PNG takes about 10.4 ms
+North-star goal G3 targets a headless CPU render under 40 ms. A 4K PNG takes about 10.8 ms
 end to end.
 
 ## 4. Multi-scale Retina frame benchmark (Apple M6 Metal GPU)
@@ -107,10 +107,10 @@ and backend `Metal`.
 
 | Leaf devices | Instances | GPU primitives | CPU build ms | Upload ms | P50 ms | P95 ms | Mean ms | FPS at P50 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 100 | 103 | 8,110 | 4.9 | 0.35 | 0.286 | 0.354 | 0.317 | 3,493 |
-| 1,000 | 1,009 | 87,559 | 57.3 | 1.02 | 0.511 | 0.579 | 0.535 | 1,955 |
-| 10,000 | 10,027 | 960,835 | 645.0 | 14.45 | 0.683 | 0.775 | 0.721 | 1,465 |
-| 25,000 | 25,043 | 2,487,679 | 1682.4 | 71.84 | 1.287 | 1.663 | 1.380 | 777 |
+| 100 | 103 | 8,110 | 3.9 | 0.39 | 0.343 | 0.814 | 0.467 | 2,913 |
+| 1,000 | 1,009 | 87,559 | 46.8 | 0.88 | 0.516 | 0.577 | 0.528 | 1,940 |
+| 10,000 | 10,027 | 960,835 | 537.9 | 10.43 | 0.683 | 0.739 | 0.709 | 1,463 |
+| 25,000 | 25,043 | 2,487,679 | 1,406.3 | 30.30 | 1.304 | 2.358 | 1.524 | 767 |
 
 How the benchmark is built:
 
@@ -121,7 +121,7 @@ How the benchmark is built:
 - **Build and upload.** *CPU build ms* is the one-off construction of the display list on the
   CPU. *Upload ms* is the one-off upload to GPU buffers.
 - **Gates.** Goal G2 requires P50 ≤ 4.0 ms at 1k devices and P50 ≤ 8.3 ms at 25k devices. The
-  measured values are 0.511 ms and 1.287 ms.
+  measured values are 0.516 ms and 1.304 ms.
 
 ## 5. Scientific plotter and 10M-point waveform (CPU, 0% GPU)
 
@@ -136,12 +136,12 @@ Every figure is 1200×720 and uses the Paper & Ink theme.
 
 | Plot | Output | Median ms | p95 ms | In-process ms | Bytes |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Bode (RustSpice) | SVG | 5.61 | 7.74 | 0.68 | 49,692 |
-| Bode (RustSpice) | PDF | 5.01 | 5.89 | 0.59 | 82,243 |
-| Bode (RustSpice) | PNG | 12.64 | 13.63 | 7.95 | 56,167 |
-| Smith (RustEMS `L_b`) | SVG | 4.02 | 4.82 | 0.44 | 81,310 |
-| Smith (RustEMS `L_b`) | PDF | 4.01 | 4.35 | 0.40 | 114,759 |
-| Smith (RustEMS `L_b`) | PNG | 18.45 | 18.96 | 14.35 | 220,146 |
+| Bode (RustSpice) | SVG | 3.84 | 4.33 | 0.42 | 49,692 |
+| Bode (RustSpice) | PDF | 3.62 | 3.86 | 0.42 | 82,243 |
+| Bode (RustSpice) | PNG | 10.22 | 10.68 | 6.70 | 56,167 |
+| Smith (RustEMS `L_b`) | SVG | 3.73 | 4.44 | 0.41 | 81,310 |
+| Smith (RustEMS `L_b`) | PDF | 3.72 | 4.11 | 0.36 | 114,759 |
+| Smith (RustEMS `L_b`) | PNG | 17.23 | 17.78 | 13.77 | 220,146 |
 
 The automatic Bode annotation reported a **−3 dB bandwidth of 159,158.778 Hz**. The analytic pole
 1/(2πRC) is 159,154.943 Hz, a relative error of **2.41 × 10⁻⁵**. The reported DC gain was
@@ -156,30 +156,30 @@ median.
 | Metric | Value | Gate |
 | --- | ---: | ---: |
 | Points | 10,000,000 (64 injected ±50 spikes) | — |
-| Mipmap build | 13.57 ms | < 90 ms (asserted) |
-| First frame (build + 1200-column query + full SVG) | **13.78 ms** | < 100 ms |
-| Zoom/pan frame (query + SVG), median of 200 random frames | **0.172 ms (5,825 FPS)** | ≥ 120 FPS |
+| Mipmap build | 18.87 ms | < 90 ms (asserted) |
+| First frame (build + 1200-column query + full SVG) | **19.09 ms** | < 100 ms |
+| Zoom/pan frame (query + SVG), median of 200 random frames | **0.173 ms (5,779 FPS)** | ≥ 120 FPS |
 | Spike preservation | every injected spike present in every frame (asserted) | 100% |
 
 ## 6. Interactive Tuner 20-step loop (CPU, 0% GPU, real RustSpice)
 
 | Path | P50 ms | P95 ms | Notes |
 | --- | ---: | ---: | --- |
-| Library `TunerSession::run_sync_step` (param edit → netlist → RustSpice OP → raw parse) | **7.89** | 8.03 | Median of 3 invocations of `phase5_state_tuner.rs::interactive_tuner_20_step_latency_under_50ms_and_cancel`. Gate P50 < 50 ms |
-| Async UI submit / retrigger-and-cancel submit | 0.102 / 0.048 | — | Time for the UI thread to hand a run to the worker |
-| CLI: 20 sequential `rustschem sim divider.rschem --param R2.r=… --analysis op` processes | 39.71 | 45.99 | Includes process spawn of `rustschem` and `rustspice`. The worst \|V(out) − analytic\| was 2.2 × 10⁻¹⁶ V |
+| Library `TunerSession::run_sync_step` (param edit → netlist → RustSpice OP → raw parse) | **7.94** | 9.02 | Median of 3 invocations of `phase5_state_tuner.rs::interactive_tuner_20_step_latency_under_50ms_and_cancel`. Gate P50 < 50 ms |
+| Async UI submit / retrigger-and-cancel submit | 0.113 / 0.064 | — | Time for the UI thread to hand a run to the worker |
+| CLI: 20 sequential `rustschem sim divider.rschem --param R2.r=… --analysis op` processes | **16.88** | 19.85 | Includes process spawn of `rustschem` and `rustspice` (cut from 39.7 ms after lazy GPU probing). The worst \|V(out) − analytic\| was 2.2 × 10⁻¹⁶ V |
 
 ## 7. Agent loop: ERC and auto-layout (CPU, 0% GPU)
 
 | Command | Median ms | p95 ms | In-process ms | ERC errors |
 | --- | ---: | ---: | ---: | ---: |
-| `erc diff_amp` | 3.71 | 4.64 | 0.23 | 0 |
-| `erc folded_cascode_ota` | 3.59 | 3.70 | 0.27 | 0 |
-| `erc bandgap` | 3.60 | 6.09 | 0.23 | 0 |
-| `erc ring_osc` | 3.42 | 3.50 | 0.19 | 0 |
-| `erc lna_28ghz_em` | 3.43 | 3.54 | 0.20 | 0 |
-| `auto-layout diff_amp` (Razavi placement + A* routing) | 8.09 | 9.91 | 4.62 | — |
-| `auto-layout folded_cascode_ota` | 9.18 | 10.02 | 5.47 | — |
+| `erc diff_amp` | 4.54 | 5.16 | 0.35 | 0 |
+| `erc folded_cascode_ota` | 4.21 | 5.08 | 0.38 | 0 |
+| `erc bandgap` | 4.37 | 6.90 | 0.34 | 0 |
+| `erc ring_osc` | 4.29 | 4.50 | 0.29 | 0 |
+| `erc lna_28ghz_em` | 3.90 | 4.45 | 0.30 | 0 |
+| `auto-layout diff_amp` (Razavi placement + A* routing) | 9.13 | 10.05 | 5.11 | — |
+| `auto-layout folded_cascode_ota` | 10.03 | 11.09 | 5.77 | — |
 
 Goal G3 targets auto-layout under 30 ms.
 
@@ -193,18 +193,18 @@ transient points and ngspice produced 4,008. The four rows were interleaved for 
 
 | Path | Median ms | Min ms | p95 ms |
 | --- | ---: | ---: | ---: |
-| `rustschem sim --backend rustspice` | 37.81 | 36.98 | 39.60 |
-| `rustschem sim --backend ngspice` (black-box TOML manifest) | 22.97 | 21.82 | 30.68 |
-| Direct `ngspice -b -r out.raw deck.sp` | 15.87 | 14.18 | 16.05 |
-| Direct `rustspice run deck.sp --raw out.raw` | 27.46 | 27.08 | 28.28 |
+| `rustschem sim --backend rustspice` | **16.54** | 15.20 | 18.52 |
+| `rustschem sim --backend ngspice` (black-box TOML manifest) | 24.48 | 23.33 | 25.47 |
+| Direct `ngspice -b -r out.raw deck.sp` | 13.12 | 12.96 | 15.91 |
+| Direct `rustspice run deck.sp --raw out.raw` | **4.84** | 4.65 | 5.04 |
 
-!!! warning "Honest result"
-    On this tiny deck, **`ngspice-47` is faster**. Direct ngspice takes 15.87 ms and direct
-    RustSpice takes 27.46 ms, a ratio of 1.73×. Through `rustschem sim` the medians are 22.97 ms
-    and 37.81 ms (1.65×). RustSchem's orchestration costs 7.1 ms (ngspice) and 10.4 ms
-    (RustSpice) per run: netlisting, spawning the engine and parsing the raw file. RustSchem's
-    claim here is **numerical agreement and one CLI contract for both engines**, not faster
-    SPICE on small decks.
+!!! note "Effect of lazy GPU probing (2026-12-22)"
+    Earlier builds probed Metal eagerly during process startup (~23 ms), making direct `rustspice`
+    slower than `ngspice-47` on this tiny RC deck (`27.46` vs `15.87 ms`). With lazy GPU probing
+    in `RustEDA-Common`, **direct RustSpice is now 2.71× faster than `ngspice-47`** (`4.84` vs
+    `13.12 ms`), and **`rustschem sim --backend rustspice` is 1.48× faster** than `--backend ngspice`
+    (`16.54` vs `24.48 ms`). RustSchem's orchestration overhead is ~11.7 ms (RustSpice) and ~11.4 ms
+    (ngspice) for netlisting, process spawn, and rawfile parsing.
 
 The raw files from the two backends were compared point by point:
 
@@ -229,10 +229,10 @@ The input is the Qucs-S 26.1.1 schematic `fixtures/qucs_compat/rc_lowpass.sch`.
 
 | Task | `qucs-s` median ms | RustSchem median ms | Ratio |
 | --- | ---: | ---: | ---: |
-| `.sch` → ngspice netlist | 117.11 (`qucs-s -n -i … -o … --ngspice`) | 18.05 (`import --from qucs` 10.19 + `netlist --dialect ngspice` 7.85, two processes) | 6.5× |
-| Print to SVG | 115.33 (`-p`) | 4.39 (`render`) | 26.3× |
-| Print to PNG | 125.29 (`-p`, 567×478 px at 96 dpi) | 6.78 (`render`, 2400×1600 px) | 18.5× |
-| Print to PDF | 133.20 (`-p`) | 4.57 (`render`) | 29.2× |
+| `.sch` → ngspice netlist | 118.61 (`qucs-s -n -i … -o … --ngspice`) | 19.31 (`import --from qucs` 10.25 + `netlist --dialect ngspice` 9.06, two processes) | 6.1× |
+| Print to SVG | 115.94 (`-p`) | 5.26 (`render`) | 22.1× |
+| Print to PNG | 125.04 (`-p`, 567×478 px at 96 dpi) | 7.62 (`render`, 2400×1600 px) | 16.4× |
+| Print to PDF | 142.54 (`-p`) | 5.14 (`render`) | 27.7× |
 
 The two netlists were cross-checked element by element:
 

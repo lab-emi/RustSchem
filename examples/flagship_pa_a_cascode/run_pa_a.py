@@ -35,11 +35,13 @@ from rf_pa_common import (  # noqa: E402
     publish,
     render,
     require,
+    require_complete,
     run_cmd,
     run_rusteda,
     run_rustspice,
     sanitize_receipt_paths,
     setup_pa,
+    stage_records,
     sp_two_port_metrics,
     write_json,
 )
@@ -515,24 +517,20 @@ def main() -> None:
         "pdk": "ihp-sg13g2",
         "pdk_snapshot": ihp_pdk_snapshot(find_ihp_pdk()),
         "freq_ghz": 28.0,
-        "stages_completed": [
-            "stage1_schematic_and_match",
-            "stage2_large_signal_rf_and_ngspice",
-            "stage3_rf_pcell_layout_drc_lvs",
-            "stage4_rustems_and_palace",
-            "stage5_rf_extract_per_block_and_coupled",
-            "stage6_plots_and_circuit_adjoint_recenter",
-        ],
-        "stages_pending": [],
-        "stage1": stage1,
-        "stage2": stage2,
-        "stage3_layout": stage3,
-        "stage4_em": stage4,
-        "stage5_rf_extract": stage5,
-        "stage6_recenter": stage6_opt,
-        "stage6_post_em_pcell_opt": post_opt,
+        **stage_records({
+            "stage1_schematic_and_match": {"stage1": stage1},
+            "stage2_large_signal_rf_and_ngspice": {"stage2": stage2},
+            "stage3_rf_pcell_layout_drc_lvs": {"stage3_layout": stage3},
+            "stage4_rustems_and_palace": {"stage4_em": stage4},
+            "stage5_rf_extract_per_block_and_coupled": {"stage5_rf_extract": stage5},
+            "stage6_plots_and_circuit_adjoint_recenter": {
+                "stage6_recenter": stage6_opt,
+                "stage6_post_em_pcell_opt": post_opt,
+            },
+        }),
     }
     write_json(f"{NAME}_receipt.json", sanitize_receipt_paths(receipt))
+    require_complete(args, receipt)
     print(json.dumps({
         "flagship": NAME,
         "s21_db": round(stage2["sp_28ghz"]["s21_db"], 2),
@@ -545,6 +543,7 @@ def main() -> None:
         "opt_viol": round(stage6_opt["max_violation"], 4),
         "post_em_pae_pct": round(post_opt["recovered"]["pae_pct"], 2),
         "post_em_opt_status": post_opt["status"],
+        "stages_pending": receipt["stages_pending"],
     }))
 
 

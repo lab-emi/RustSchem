@@ -138,19 +138,19 @@ Runs bounded projected L-BFGS + Powell-Hestenes-Rockafellar augmented Lagrangian
 
 ## Verification Snapshot (G1–G8)
 
-*Note: All objectives G1–G8 are verified below. All four 28 GHz IHP SG13G2 flagship PAs have completed all six stages (`stages_pending: []`) with `--require-referees`.*
+*Note: All objectives G1–G8 are verified below. All four 28 GHz IHP SG13G2 flagship PAs have completed all six stages (`stages_pending: []`) with `--require-referees`. A stage counts as pending while any of its checks was skipped, for example because `ngspice` is not installed; the receipt names those checks in `checks_skipped`, and `--require-referees` then fails.*
 
 | Check | Result |
 | --- | --- |
 | Phase 0 (G1) B1–B12 + KLayout 0.30.13 HV DRC | **10/10 PASS**, 0 DRC violations |
 | Phase 1 (G2) 18 RF PCell families + RF routing + SDL (`RustLayout`) | **83/83 PASS**: 0 RustDRC, 0 KLayout 0.30.13 DRC; `160 passed, 0 failed, 1 ignored` at Phase 1. The 11-PCell combined sheet (incl. `npn13G2v rf=1`) has 0 RustDRC / 0 KLayout violations |
-| Workspace test suites (LLVM `rustc 1.100.0` `--release`, passed / failed / ignored) | `RustLayout` **180/0/1** · `RustSchem` **317/0/0** (+ headless **59/0/0**) · `RustSpice` **491/0/17** · `RustRCX` **99/0/5** · `RustEMS` **81/0/1** · `apps` (`rusteda-flow` + `rusteda-rf-contract`) **102/0/2** · `rusteda-cli` **33/0/2** (**1,270/0/26** across the 6 workspaces + 33 `rusteda-cli` + 59 headless `rustschem-cli`) |
+| Workspace test suites (LLVM `rustc 1.100.0` `--release`, passed / failed / ignored) | `RustLayout` **180/0/1** · `RustSchem` **317/0/0** · `RustSpice` **494/0/17** · `RustRCX` **103/0/5** · `RustEMS` **97/0/1** · `RustLVS` **18/0/0** · `RustDRC` **19/0/0** · `apps` (`rusteda-flow` + `rusteda-ams` + `rusteda-studio`) **176/0/0** |
 | Wave 5 coupled gate: G3 `em solve`/overlay/`export-ports`/`export-coupled-gds`, G6 coupled, G7 PCell Jacobian | **9/9 PASS** (`coupled_receipt.json`): 6 overlay frames; an active `Q1` export fails closed (exit 2); coupled `\|S31\|` `−36.66 dB` vs per-block 0; freq vs VF `1.29e-3`; pin-swap negative control exits 1; independent direct-solve FD `9.26e-7`–`7.05e-6` |
 | AWS Palace **3d-solid O2** vs RustEMS PEEC @ 28 GHz | `ind_1turn_oct` (Palace `0.2424 nH`, `2.046 Ω`, `Q 20.84`): `ΔL +0.21%`, `ΔR −10.58%`, `ΔQ +12.06%` · `spiral_plus_feedline_tm2`: `ΔIL +0.0071 dB`, `ΔL +0.81%`, `ΔQ +7.23%` (meets all 3 G8 targets) · `coupled_2spiral`: `S31 −45.04 dB`, PEEC `ΔIL +0.006 dB`, `ΔL +1.08%`, `ΔQ +10.22%`, `ΔS31 +0.25 dB` / `−1.24°` (`FW ΔR −3.35%`, `ΔS31 +0.057 dB`) |
 | AWS Palace hollow `metal_mode="3d"` O2 vs RustEMS (`ind_1turn_oct` @ 28 GHz) | `0.0327 dB` (`+0.357% L`). This reference under-predicts R by 22–27%, so use the `3d-solid` row for loss and Q |
 | AWS Palace hollow `3d` vs RustEMS (`cpw_50ohm_tm2` @ 40 GHz) | `0.0386 dB` PEEC / `0.0591 dB` FW |
 | AWS Palace hollow `3d` vs RustEMS (`xfmr_1to1_balun` @ 28 GHz) | `ΔSdd21 −0.0508 dB` FW (`CMRR 42.11` vs `41.37 dB`) · `−0.1538 dB` PEEC (`CMRR 43.16` vs `41.37 dB`) |
-| Phase 3 (G4) HB 1/2-tone, PSS, 275-pt load-pull, SOA | **7/7 PASS**, 2-tone HB `102.91×` speedup vs `.tran`, `275/275` load-pull in `1.467 s` |
+| Phase 3 (G4) HB 1/2-tone, PSS, 275-pt load-pull, SOA | **7/7 PASS**, 2-tone HB `102.91×` speedup vs `RustSpice` `.tran` (approx. `~75×` vs `ngspice-47` `.tran`), `275/275` load-pull in `1.467 s` (`4` threads; 100 high-drive SOA errors flagged above limit) |
 | 4 flagship PAs vs `ngspice-47` `.tran` (zero-RF + RF) | Schematic: PA-A `ΔPout 0.019 dB` @ −3 dBm, PA-B `0.012 dB` @ 0 dBm (`ΔdT 0.016 K`), PA-C `0.047 dB` @ +4 dBm, PA-D `0.0056 dB` @ 0 dBm. Post-EM VF: PA-A `0.00958 dB` (full PA, re-centered), PA-B `0.00675 dB` (full PA, re-centered), PA-C `0.00029 dB` (`Lc` macro), PA-D `0.00056 dB` (`Lcm` macro). All zero-RF runs are stable |
 | Phase 4 (G5) `rustschem-rf-synth`, 78 symbols, 93 expr fns, 5 RF plots | **PASS** (100/100 random `(Z_s, Z_L)` `≤ −80 dB` lossless / `≤ −25 dB` finite-Q; 13 plot modes, byte-identical SVG/PDF/PNG, max expr scaled err `8.43e-15`) |
 | Phase 5 (G6 `per_block` live 6-engine `rf-extract`) | **4/4 PASS** (cold `770.3 ms`, warm `286.4 ms`, `overlapping_shapes=0`, `lvs_clean=true`, `max |ΔS|=0.001178`, swap negative control exit `1`) |
@@ -173,13 +173,10 @@ The four flagships use IHP SG13G2 HBTs (PA-A: `npn13G2` + `npn13G2v` cascode; PA
 | 5. `rf-extract` + post-EM sim | 128 excluded shapes, 0 overlap, LVS clean; coupled `\|S31\| 0.01458` (per-block 0, VF `0.01410`); `rustschem sim --config rf_extracted` `max \|ΔS\| 0.0`. Post-EM nominal @ −3 dBm: `S21 12.33 dB`, `K 2.724`, `Pout 12.67 dBm`, `PAE 19.78%` (0 SOA errors in 17/17 sweep, 37/37 LP); ngspice VF `ΔPout 0.0121 dB` (nom) / `0.00958 dB` (opt) | 277 excluded shapes, 0 overlap, LVS clean; coupled `\|S31\| 0.00734` (per-block 0, VF `0.00728`); `rustschem sim` `max \|ΔS\| 0.0`. Post-EM nominal @ 0 dBm: `S21 18.92 dB`, `S12 −36.19 dB`, `K 2.137`, `Pout 17.85 dBm`, `PAE 38.88%` (14 sweep / 71 LP SOA errors; `Vce` `~2.97 V` > 2.2 V); ngspice VF `ΔPout 0.0207 dB` (nom) / `0.00675 dB` (opt) | 129 excluded shapes, 0 overlap, LVS clean; coupled `\|S31\| −38.90 dB` (per-block 0); post-EM `S21 −10.49 dB`. At +4 dBm, `Pout 13.86 → 12.07 dBm` and `PAE 26.99 → 21.80%`. At 0 dBm, `11.89 → 1.95 dBm`: gain-expansion knee, reproduced by lumped EM-equivalent. HB vs PSS `ΔPAE 0.030 pp`; ngspice VF `ΔPout 0.0003 dB` | 148 excluded shapes, 0 overlap, LVS clean; coupled `\|S31\| −37.90 dB`; post-EM `S21 5.95 dB`, `Psat 16.11 dBm`, `PAE_peak 21.65%`, `PAE @ 6 dB OBO 21.54%` (`−3.77 pp`); ngspice VF `ΔPout 0.0006 dB` |
 | 6. Post-EM `rf-opt` + PCell Jacobian | Live `oracle_cmd` chained adjoint: 23 evals, **23/23 DRC guard pass**, `max_violation 0`. `S21 11.90 → 15.43 dB`, `S11 −10.01 → −14.76 dB`, `K 2.77 → 1.934`, `Pout 12.24 → 13.28 dBm`, `PAE 19.05 → 21.04%`. `d_out 58 → 55.16 µm` (dry run); full-PA FD `2.45e-9`–`4.08e-6` @ 58 µm | `native_spice` w/ `YLct_bias`: 51 evals, `max_violation 0`. `S21 18.25 → 23.50 dB`, `S11 −15.06 → −12.06 dB`, `S12 −22.25 → −32.31 dB`, `K 0.884 → 1.200`, `Pout 17.30 → 18.52 dBm`, `PAE 35.23 → 47.79%`. Separate 4-port `xfmr_stacked` FD `3.40e-5` (`140.00 → 139.98 µm`, dry run) | 101 evaluations, `max_violation 4.6e-4`. At +4 dBm, `S11 −1.00 → −10.10 dB`, `Pout 12.07 → 11.38 dBm`, `PAE 21.80 → 21.12%`, `Vce_pk 4.02 → 3.90 V`. `Lom` FD `8.61e-6`; `d_out 75 → 74.84 µm` (dry run) | 5 evaluations, `max_violation 0`; all three biases end on box bounds. `PAE @ 6 dB OBO 21.54 → 22.25%`, `Psat 16.33 dBm`. `Lcm` FD `1.10e-5`; `d_out 110 → 106.88 µm` (dry run) |
 
-<table>
-  <tr>
-    <td align="center"><img src="assets/pa_a_load_pull.png" alt="PA-A cascode load-pull Smith chart at 28 GHz" width="420"><br><sub>PA-A cascode (Stage 2 schematic): load-pull PAE/Pout contours</sub></td>
-    <td align="center"><img src="assets/pa_b_power_sweep.png" alt="PA-B differential neutralized PA power sweep" width="420"><br><sub>PA-B differential neutralized (Stage 2 schematic): power sweep</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="assets/pa_c_load_line.png" alt="PA-C Class-F dynamic load line at +4 dBm" width="420"><br><sub>PA-C Class-F (Stage 2 schematic): dynamic load line at +4 dBm</sub></td>
-    <td align="center"><img src="assets/pa_d_power_sweep.png" alt="PA-D Doherty power sweep" width="420"><br><sub>PA-D Doherty (Stage 2 schematic): power sweep</sub></td>
-  </tr>
-</table>
+| PA-A cascode (Stage 2 schematic): load-pull PAE/Pout contours | PA-B differential neutralized (Stage 2 schematic): power sweep |
+| :---: | :---: |
+| ![PA-A cascode load-pull Smith chart at 28 GHz](assets/pa_a_load_pull.png) | ![PA-B differential neutralized PA power sweep](assets/pa_b_power_sweep.png) |
+
+| PA-C Class-F (Stage 2 schematic): dynamic load line at +4 dBm | PA-D Doherty (Stage 2 schematic): power sweep |
+| :---: | :---: |
+| ![PA-C Class-F dynamic load line at +4 dBm](assets/pa_c_load_line.png) | ![PA-D Doherty power sweep](assets/pa_d_power_sweep.png) |
