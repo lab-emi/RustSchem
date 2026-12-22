@@ -66,15 +66,28 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libllvm18 \
             mesa-vulkan-drivers \
+            vulkan-tools \
             libvulkan1 \
             libx11-dev \
             libxcb1-dev \
             libxkbcommon-dev \
             libwayland-dev
 
+      - name: Locate and probe the installed Mesa software driver
+        run: |
+          set -euo pipefail
+          driver=$(dpkg-query -L mesa-vulkan-drivers | grep -E '/icd[.]d/lvp_icd([.][^/]+)?[.]json$')
+          test -f "$driver"
+          export VK_DRIVER_FILES="$driver" XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          vulkaninfo --summary
+          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             modules/RustSchem
             modules/RustSpice -> ../../.work/companions
@@ -137,7 +150,6 @@ jobs:
       - name: Run workspace test suite (headless GPU on Mesa Lavapipe)
         env:
           WGPU_BACKEND: vulkan
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           RUSTSCHEM_ALLOW_MISSING_TOOLS: "1"
           RUSTSCHEM_ALLOW_MISSING_NGSPICE: "1"
         run: >-
