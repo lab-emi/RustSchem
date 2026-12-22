@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Clean-room Apache-2.0 Razavi-style analog, RF, EM-backed, and 3-PDK vector symbol library"
+description = "Rust Apache-2.0 Razavi-style analog, RF, EM-backed, and 3-PDK vector symbol library"
 
 [dependencies]
 rustschem-core.workspace = true

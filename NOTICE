@@ -4,56 +4,26 @@ Copyright 2026 RustEDA contributors
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 SPDX-License-Identifier: Apache-2.0
 
-===============================================================================
-1. Clean-room declaration
-===============================================================================
-
-RustSchem is an independent, clean-room implementation written from scratch in
-Rust. All source code, schemas (`rustschem.sheet.v1`, `rustschem.symbol.v1`,
-`rustschem.edit.v1`, `rustschem.simulator.v1`, `rustschem.theme.v1`), built-in
-vector symbols (`assets/symbols/**/*.rsym`), themes (`assets/themes/*.toml`),
-simulator manifests (`assets/simulators/*.toml`), fixtures and documentation in
-this repository are original works of the RustEDA contributors, released under
-Apache-2.0.
-
-No source code, symbol, icon, font, theme, stylesheet, file-format
-implementation or other asset was cloned, read, translated or copied from any
-GPL-, AGPL- or otherwise restrictively licensed project, nor from any
-competitor tool, including but not limited to cascode-ai/analog-canvas
-(AGPL-3.0-only), xschem (GPL-2.0), Qucs-S (GPL-2.0-or-later) and KiCad
-(GPL-3.0-or-later). External tools are only ever compared as black-box
-binaries, and external file formats are only ever implemented from publicly
-documented format descriptions and synthetic clean-room test files.
-
-===============================================================================
-2. Acknowledgments (no code or assets incorporated)
-===============================================================================
+RustSchem is implemented in Rust.
 
 RustSchem gratefully acknowledges the following projects and publications. The
 acknowledgments below credit inspiration, interoperability targets and public
-engineering conventions; none of them implies that any of their code or assets
-is included in RustSchem.
+engineering conventions.
 
   * cascode-ai/analog-canvas -- https://github.com/cascode-ai/analog-canvas
     Thanks for the inspiration on connectivity-aware analog schematic editing
     and on textbook-quality (Razavi-style) analog schematic aesthetics.
-    RustSchem is an independent Apache-2.0 clean-room implementation and
-    contains zero AGPL-3.0 code or assets from analog-canvas; its source code
-    and assets were never cloned, read or copied.
-
   * Qucs-S -- https://github.com/ra3xdh/qucs_s
-    Referenced only as a black-box file-format interoperability target (`.sch`
-    import from public format descriptions) and as a black-box benchmark
-    baseline. No Qucs-S code or assets are included.
+    File-format interoperability target (`.sch`
+    import from public format descriptions).
 
   * xschem -- https://github.com/StefanSchippers/xschem
-    Referenced only as a black-box file-format interoperability target (`.sch`
-    / `.sym` v1.3 import/export from the public format description) and as a
-    black-box benchmark baseline. No xschem code or assets are included.
+    File-format interoperability target (`.sch`
+    / `.sym` v1.3 import/export from the public format description).
 
   * Public academic and engineering drafting conventions on which the built-in
     Razavi-style symbol geometry, stroke hierarchy and math typography are
-    based (conventions only; no figures or artwork were copied):
+    based. See these references.
       - Behzad Razavi, "Design of Analog CMOS Integrated Circuits".
       - Phillip E. Allen and Douglas R. Holberg, "CMOS Analog Circuit Design".
       - Paul R. Gray, Paul J. Hurst, Stephen H. Lewis and Robert G. Meyer,
@@ -61,43 +31,8 @@ is included in RustSchem.
       - IEEE Std 315 (ANSI Y32.2), "Graphic Symbols for Electrical and
         Electronics Diagrams".
 
-  * Process design kit names used in fixtures and PDK symbol presets (for
-    example IHP SG13G2 `sg13_lv_nmos`, `sg13_lv_pmos`, `npn13G2`, `rhigh`,
-    `cmim`) refer to the publicly documented device names of the respective
-    open-source PDKs. PDK files are never vendored; they are resolved at run
-    time through environment variables such as `$RUSTEDA_IHP_PDK_ROOT`,
-    `$RUSTEDA_SKY130_ROOT` and `$RUSTEDA_GF180_ROOT`.
 
-===============================================================================
-3. Third-party asset attribution rule (RSCHEM_MISSING_ATTRIBUTION)
-===============================================================================
+GUI builds use epaint_default_fonts. Retain the Hack, Google Noto Emoji,
+Canonical Ubuntu and John Slegers icon notices under third-party/epaint_default_fonts.
 
-Assets that are incompatible with Apache-2.0 (for example GPL/AGPL symbols,
-icons or fonts) must never be merged into this repository.
-
-Any third-party symbol pack, icon, font or other asset that is bundled with, or
-loaded at run time by, RustSchem (for example a permissively licensed MIT /
-CC0 / Apache-2.0 / OFL-1.1 asset, or a user-mounted private or open-source
-external library) MUST declare complete provenance metadata in its manifest
-(`pack.toml`) or `.rsym` header `attribution` object:
-
-    source_repo       -- canonical upstream URL or identifier
-    license_spdx      -- SPDX license expression
-    copyright         -- copyright holder line
-    attribution_text  -- the attribution text to reproduce
-
-A missing or incomplete `attribution` object is rejected with the coded
-diagnostic `RSCHEM_MISSING_ATTRIBUTION`; such assets are never loaded silently.
-Attributions of every asset in use are aggregated into this NOTICE file,
-`REUSE.toml`, exported file metadata and the GUI "Help -> About & Credits"
-panel. The negative-control fixture
-`fixtures/hostile/missing_attribution.rsym` exercises this rule.
-
-===============================================================================
-4. Third-party assets bundled in this repository
-===============================================================================
-
-(none yet)
-
-Third-party Rust crate dependencies are fetched by Cargo under their own
-licenses and are restricted to the permissive allow-list in `deny.toml`.
+See THIRD_PARTY_NOTICES.md for sources, credits and distribution limits.

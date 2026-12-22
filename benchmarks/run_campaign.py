@@ -308,7 +308,7 @@ def interp(xs: list[float], ys: list[float], x: float) -> float:
 
 
 # --------------------------------------------------------------------------------------------
-# Test sheets (clean-room, textbook-trivial so analytic oracles exist)
+# Test sheets (textbook-trivial so analytic oracles exist)
 # --------------------------------------------------------------------------------------------
 
 

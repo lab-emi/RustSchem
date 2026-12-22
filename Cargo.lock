@@ -2522,7 +2522,7 @@ dependencies = [
 [[package]]
 name = "rusteda-compute"
 version = "0.1.0"
-source = "git+https://github.com/lab-emi/RustEDA-Common.git?rev=9ec6d02b3e89e9ff059f77204241bd647f704902#9ec6d02b3e89e9ff059f77204241bd647f704902"
+source = "git+https://github.com/lab-emi/RustEDA-Common.git?rev=c984e26d40d5d1454f9704842bc3f93453384760#c984e26d40d5d1454f9704842bc3f93453384760"
 dependencies = [
  "bytemuck",
  "rayon",
@@ -2532,7 +2532,7 @@ dependencies = [
 [[package]]
 name = "rusteda-core"
 version = "0.1.0"
-source = "git+https://github.com/lab-emi/RustEDA-Common.git?rev=9ec6d02b3e89e9ff059f77204241bd647f704902#9ec6d02b3e89e9ff059f77204241bd647f704902"
+source = "git+https://github.com/lab-emi/RustEDA-Common.git?rev=c984e26d40d5d1454f9704842bc3f93453384760#c984e26d40d5d1454f9704842bc3f93453384760"
 dependencies = [
  "bytemuck",
  "rustc-hash 2.1.2",

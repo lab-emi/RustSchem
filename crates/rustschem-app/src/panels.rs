@@ -83,18 +83,15 @@ pub const SYMBOL_CATEGORIES: [(&str, &str); 6] = [
 /// Credits & acknowledgments shown by the Credits modal (`title`, `body`).
 pub const CREDITS: [(&str, &str); 9] = [
     (
-        "Clean-room Apache-2.0",
-        "RustSchem is original clean-room software released under the Apache License, \
-         Version 2.0. Its symbols, themes, renderers and workbench were written from public \
-         drafting conventions only; no third-party figure, symbol, icon, font or stylesheet \
-         was copied.",
+        "RustSchem and third-party fonts",
+        "RustSchem is implemented in Rust and released under the Apache License, Version 2.0. \
+         GUI builds include fonts with separate licenses. See THIRD_PARTY_NOTICES.md for \
+         the credits and terms.",
     ),
     (
         "analog-canvas",
         "Thanks to cascode-ai/analog-canvas for the inspiration on connectivity-aware analog \
-         schematic editing and textbook-quality analog aesthetics. RustSchem is an independent \
-         implementation and contains zero AGPL-3.0 code or assets from analog-canvas; its \
-         source and assets were never cloned, read or copied.",
+         schematic editing and textbook drafting conventions.",
     ),
     (
         "Qucs-S",
@@ -1401,7 +1398,7 @@ fn draw_header(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .small_button("Credits")
-                .on_hover_text("Clean-room statement and acknowledgments")
+                .on_hover_text("Licensing and acknowledgments")
                 .clicked()
             {
                 state.show_credits_modal = true;

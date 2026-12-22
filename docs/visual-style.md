@@ -2,21 +2,21 @@
 
 This is the normative visual specification for the RustSchem symbol library (`assets/symbols/**/*.rsym`), the renderers (SVG, PDF, CPU PNG and `wgpu`) and the desktop workbench. The machine-readable tokens are in `assets/themes/*.toml` (`rustschem.theme.v1`). The Phase 0 golden fixtures (`fixtures/canonical/`) already follow the pin geometry and connectivity rules defined here.
 
-> **Status (Phase 0):** this spec, the theme files and the fixtures are in place. The symbol library and renderers are Phase 1 work. Nothing is rendered yet.
+## 1. Drafting conventions and acknowledgments
 
-## 1. Clean room and acknowledgments
-
-RustSchem's visual language is original, clean-room work released under Apache-2.0. It is derived only from public academic and engineering drafting conventions:
+The symbol library uses common analog drafting conventions. Background
+reading includes the following works.
 
 - Behzad Razavi, *Design of Analog CMOS Integrated Circuits*.
 - Allen & Holberg, *CMOS Analog Circuit Design*.
 - Gray, Hurst, Lewis & Meyer, *Analysis and Design of Analog Integrated Circuits*.
 - IEEE Std 315.
 
-No figure, symbol, icon, font or stylesheet was copied from any of these sources or from any tool.
+Thanks to [analog-canvas](https://github.com/cascode-ai/analog-canvas)
+for inspiration on connectivity-aware editing. [Qucs-S](https://github.com/ra3xdh/qucs_s)
+and [xschem](https://github.com/StefanSchippers/xschem) are interoperability targets.
+See [the font credits](../THIRD_PARTY_NOTICES.md).
 
-- **[cascode-ai/analog-canvas](https://github.com/cascode-ai/analog-canvas)**: thanks for the inspiration on connectivity-aware analog schematic editing and textbook-quality analog aesthetics. RustSchem is an independent Apache-2.0 clean-room implementation and contains **zero AGPL-3.0 code or assets** from analog-canvas. Its source and assets were never cloned, read or copied.
-- **[Qucs-S](https://github.com/ra3xdh/qucs_s)** and **[xschem](https://github.com/StefanSchippers/xschem)**: used only as black-box format-interoperability targets and benchmark baselines.
 - Any bundled third-party font or symbol pack must carry complete `attribution` metadata. Without it, loading fails with `RSCHEM_MISSING_ATTRIBUTION` (see [`NOTICE`](../NOTICE)). The font families named in §6 are preferences and are **not bundled** yet.
 
 ## 2. Units and coordinates

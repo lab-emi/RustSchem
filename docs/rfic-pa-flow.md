@@ -1,6 +1,6 @@
 # RFIC Power Amplifier, Passive & Layout-EM Co-Simulation Flow
 
-The RustEDA RFIC PA flow links **RustSchem**, **RustLayout**, **RustEMS**, **RustSpice**, **RustDRC**, **RustLVS**, **RustRCX**, and **`rusteda flow`** into a single clean-room, deterministic, differentiable pipeline for mmWave/RFIC power amplifiers (targeting **IHP SG13G2** as the primary open PDK, plus Sky130A and GF180MCU D via shared contracts).
+The RustEDA RFIC PA flow links **RustSchem**, **RustLayout**, **RustEMS**, **RustSpice**, **RustDRC**, **RustLVS**, **RustRCX**, and **`rusteda flow`** into a single deterministic, differentiable pipeline for mmWave/RFIC power amplifiers (targeting **IHP SG13G2** as the primary open PDK, plus Sky130A and GF180MCU D via shared contracts).
 
 All inter-tool boundaries are versioned JSON/GDSII/Touchstone/SPICE contracts with strict dependency isolation enforced by `scripts/check_dependency_direction.py` (for example, `RustLayout` never links `RustEMS` via Cargo and invokes it strictly as a black-box subprocess).
 
@@ -98,7 +98,7 @@ rusteda flow rf-extract \
 
 ### 5. Differentiable Co-Optimization (`rusteda flow rf-opt`)
 
-Runs bounded projected L-BFGS + Powell-Hestenes-Rockafellar augmented Lagrangian over continuous circuit and PCell parameters, supporting both an external `--input`/`--output` JSON oracle (`oracle_cmd`) and a built-in pure-Rust `native_spice` oracle that consumes `RustSpice` `--hb-adjoint-json` and `--sp-adjoint` directly, snaps accepted iterates to the `5 nm` DBU grid, optionally checks `rustlayout check --drc` per trial (`drc_guard`), and writes reviewable `base_rev`-guarded `rustschem.edit.v1` and `rustlayout.edit.v1` batches without mutating source files. *(Note: `rusteda flow` exposes `rf-extract` and `rf-opt`; load-pull and source-pull run directly via `rustspice run` `.loadpull`/`.sourcepull`, writing `rusteda.rf-sweep.v1` JSON for `rustschem plot` and `rustschem match --from-loadpull`.)*
+Runs bounded projected L-BFGS + Powell-Hestenes-Rockafellar augmented Lagrangian over continuous circuit and PCell parameters, supporting both an external `--input`/`--output` JSON oracle (`oracle_cmd`) and a built-in Rust `native_spice` oracle that consumes `RustSpice` `--hb-adjoint-json` and `--sp-adjoint` directly, snaps accepted iterates to the `5 nm` DBU grid, optionally checks `rustlayout check --drc` per trial (`drc_guard`), and writes reviewable `base_rev`-guarded `rustschem.edit.v1` and `rustlayout.edit.v1` batches without mutating source files. *(Note: `rusteda flow` exposes `rf-extract` and `rf-opt`; load-pull and source-pull run directly via `rustspice run` `.loadpull`/`.sourcepull`, writing `rusteda.rf-sweep.v1` JSON for `rustschem plot` and `rustschem match --from-loadpull`.)*
 
 ## Engineering Caveats & Black-Box Referee Notes
 

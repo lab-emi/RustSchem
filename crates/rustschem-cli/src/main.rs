@@ -304,7 +304,7 @@ struct Envelope<T: Serialize> {
 #[command(
     name = "rustschem",
     version,
-    about = "Pure-Rust publication-grade schematic capture, auto-layout, multi-simulator & EM co-simulation toolkit",
+    about = "Schematic capture, auto-layout, multi-simulator & EM co-simulation toolkit",
     after_help = AFTER_HELP
 )]
 struct Cli {

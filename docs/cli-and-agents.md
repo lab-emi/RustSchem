@@ -259,7 +259,7 @@ Payload: `format`, `width`, `height`, the primitive counts (`capsules`, `circles
 
 ### `symbols list`
 
-List the 78 built-in clean-room symbols: `analog_basic` (38), `rf_ems` (19), `ihp-sg13g2` (15), `sky130A`
+List the 78 built-in symbols: `analog_basic` (38), `rf_ems` (19), `ihp-sg13g2` (15), `sky130A`
 (4) and `gf180mcuD` (2). Each entry has `id`, `category`, `display_name`, `refdes_prefix`, `pdk`,
 `variants` and `pins`.
 

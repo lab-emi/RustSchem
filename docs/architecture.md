@@ -16,7 +16,7 @@ flowchart LR
     render["rustschem-render<br/>SVG / PDF / CPU raster / wgpu SDF,<br/>scientific plots"]
     layout["rustschem-layout<br/>Razavi placer, A* router,<br/>rubber-band, diff"]
     formats["rustschem-formats<br/>.rschem/.rsym, netlisters,<br/>xschem / Qucs-S / SPICE, PDKs"]
-    symbols["rustschem-symbols<br/>78 clean-room symbols,<br/>pack loader"]
+    symbols["rustschem-symbols<br/>78 symbols,<br/>pack loader"]
     core["rustschem-core<br/>i64 mgu IR, arena DB, SHA-256 rev,<br/>EditOp tx, connectivity, ERC"]
     compute["rusteda-compute<br/>(RustEDA-Common)"]
 
@@ -44,7 +44,7 @@ flowchart LR
 | Crate | Responsibility | Key modules |
 | --- | --- | --- |
 | `rustschem-core` | Integer-grid IR, generational-arena `SchematicDb`, canonical JSON with a SHA-256 `rev`, `EditOp` transactions, resource limits, SI parameter expressions, connectivity and 12-rule ERC | `geom.rs`, `arena.rs`, `db.rs`, `tx.rs`, `param_expr.rs`, `connectivity.rs`, `erc.rs`, `limits.rs`, `error.rs` |
-| `rustschem-symbols` | 78 built-in clean-room symbols and the `pack.toml` attribution-enforcing loader | `analog_basic.rs`, `rf_ems.rs`, `pdks.rs`, `loader.rs` |
+| `rustschem-symbols` | 78 built-in symbols and the `pack.toml` attribution-enforcing loader | `analog_basic.rs`, `rf_ems.rs`, `pdks.rs`, `loader.rs` |
 | `rustschem-layout` | Analog-aware auto-placement, Manhattan A* routing, rubber-band moves, auto-splice, label placement, structural diff | `placer.rs`, `router.rs`, `interactive.rs`, `labeler.rs`, `diff.rs` |
 | `rustschem-formats` | `.rschem`/`.rsym` codecs, 6 netlist dialects, 3-PDK contexts, xschem / Qucs-S / SPICE / CDL import | `netlist.rs`, `pdk.rs`, `xschem.rs`, `qucs.rs`, `spice_import.rs` |
 | `rustschem-sim` | `SimulationBus`, native RustSpice and RustEMS adapters, sandboxed TOML simulator plugins, datasets, `rustschem-expr` | `bus.rs`, `rustspice.rs`, `rustems.rs`, `plugin.rs`, `registry.rs`, `dataset.rs`, `expr.rs` |
@@ -199,7 +199,7 @@ layout is topologically equivalent to the input (`phase2_cli.rs`). Sheet-level t
   | Backend | Entry point | Notes |
   | --- | --- | --- |
   | Vector SVG | `render_svg_string`, `write_svg_file` | Deterministic, layered `<g>` groups |
-  | Vector PDF | `render_pdf_bytes`, `write_pdf_file` | Pure Rust (`pdf-writer`); text is drawn as vector strokes, so no font files are embedded |
+  | Vector PDF | `render_pdf_bytes`, `write_pdf_file` | Rust (`pdf-writer`); text is drawn as vector strokes, so no font files are embedded |
   | CPU raster | `render_cpu_rgba` | Rayon anti-aliased SDF coverage, `clamp(0.5 − d, 0, 1)`, the same formula as the GPU shaders |
   | GPU | `GpuRenderer` (`wgpu 30`) | Instanced SDF capsules, circles and triangles. Runs headless (`GpuContext::new_headless`) or in the workbench |
 
@@ -208,7 +208,7 @@ layout is topologically equivalent to the input (`phase2_cli.rs`). Sheet-level t
 - **Level of detail.** In the GPU backend, a text batch whose largest cap height falls below
   `TEXT_LOD_MIN_PX = 4.5` px is culled. The dot grid fades out below the theme's `fade_below_px`,
   which is 6 px in all three themes. This keeps 25k-device sheets readable when zoomed out.
-- **Text.** Typography uses a clean-room geometric vector stroke font (`vector_font.rs`), so no
+- **Text.** Typography uses a geometric vector stroke font (`vector_font.rs`), so no
   font files are shipped. `math_text.rs` renders `V_DD` → V<sub>DD</sub> and `M1` →
   *M*<sub>1</sub>, and turns a trailing `+`/`−` into a superscript.
 - **Themes.** `paper-light` is the default; `publication-bw` and `signal-forge-dark` are also

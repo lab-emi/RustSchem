@@ -247,7 +247,7 @@ The two netlists were cross-checked element by element:
 ### 8.3 vs `xschem`
 
 **`xschem` is not installed on this host**, so the receipt records `installed: false` and
-`not_installed_on_host`, and makes no performance comparison. RustSchem's clean-room xschem
+`not_installed_on_host`, and makes no performance comparison. RustSchem's xschem
 v1.3 import and export is covered by fixture tests (see [Compatibility](compatibility.md)), not
 by a same-host benchmark.
 

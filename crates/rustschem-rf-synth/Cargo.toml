@@ -10,7 +10,7 @@ license.workspace = true
 publish.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Clean-room RF/mmWave matching network synthesizer (L/Pi/T/stub/transformer/harmonic-trap)"
+description = "Rust RF/mmWave matching network synthesizer (L/Pi/T/stub/transformer/harmonic-trap)"
 
 [dependencies]
 num-complex.workspace = true

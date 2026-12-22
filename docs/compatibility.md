@@ -1,9 +1,7 @@
-# Compatibility & interoperability
+# Compatibility and interoperability
 
-RustSchem reads and writes the formats analog designers already have. All of it is a
-**clean-room implementation built from public format descriptions** and synthetic test files.
-No xschem, Qucs-S or KiCad source code was read, translated or copied, and those tools only ever
-run as black-box binaries (see the Acknowledgments in [Overview](index.md#acknowledgments-clean-room-statement)).
+RustSchem implements importers and exporters in Rust using public format
+descriptions and test files. See [acknowledgments](index.md#acknowledgments).
 
 The one rule behind every importer is **no silent loss**. Anything that cannot be represented
 exactly comes back as a coded diagnostic in the `rusteda.v1` envelope:
@@ -29,7 +27,7 @@ exactly comes back as a coded diagnostic in the `rusteda.v1` envelope:
 | Touchstone `.sNp` (v1.0, 1.1, 2.0) | ✅ (`measure` / `plot`) | via RustEMS | Hz/kHz/MHz/GHz units; S/Y/Z; RI/MA/DB; up to 32 ports | `phase4_dataset_expr.rs` |
 | SPICE `.raw` (ASCII + binary) / CSV | ✅ (`measure` / `plot`) | — | Multiple plots per file, real and complex; `fastaccess` is rejected | `phase4_dataset_expr.rs` |
 
-## xschem (clean-room, file_version 1.3)
+## xschem (file_version 1.3)
 
 - **Units.** 20 xschem units equal 1 RustSchem grid step (1G), and the y axis is flipped, since
   RustSchem's `+y` points up.
