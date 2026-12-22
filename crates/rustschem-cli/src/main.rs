@@ -219,8 +219,9 @@ enum AnnotateMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum LayoutStyle {
-    /// Razavi textbook style: VDD top, VSS bottom, signal left-to-right, mirrored pairs.
+    /// Razavi style (alias `textbook`) places VDD above VSS and mirrors pairs.
     #[default]
+    #[value(alias = "textbook")]
     Razavi,
 }
 

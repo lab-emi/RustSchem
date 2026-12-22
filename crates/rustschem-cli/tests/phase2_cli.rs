@@ -746,12 +746,12 @@ fn verify_topology(
     let output = dir.join(format!("{}_placed.rschem", t.name));
     let rerun = dir.join(format!("{}_placed_again.rschem", t.name));
     let input_db = write_topology(t, &input);
-    let layout = |out: &Path| {
+    let layout = |out: &Path, style: &str| {
         rustschem(&[
             "auto-layout",
             s(&input),
             "--style",
-            "razavi",
+            style,
             "--symmetry",
             "auto",
             "--route",
@@ -761,7 +761,7 @@ fn verify_topology(
             "--timing",
         ])
     };
-    let (code, env) = layout(&output);
+    let (code, env) = layout(&output, "razavi");
     if code != 0 || env["ok"] != true || env["command"] != "auto-layout" {
         return Err(vec![format!("auto-layout exit {code}: {env:#}")]);
     }
@@ -783,9 +783,17 @@ fn verify_topology(
     if env["payload"]["prev_rev"] != input_db.revision_sha256().expect("rev").as_str() {
         problems.push("payload.prev_rev does not match the input sheet".to_owned());
     }
-    let (code2, _) = layout(&rerun);
+    let (code2, _) = layout(&rerun, "razavi");
     if code2 != 0 || fs::read(&rerun).expect("rerun") != text.as_bytes() {
         problems.push("auto-layout is not byte-deterministic across runs".to_owned());
+    }
+    let alias = dir.join(format!("{}_textbook.rschem", t.name));
+    let (code3, receipt) = layout(&alias, "textbook");
+    if code3 != 0
+        || receipt["payload"]["new_rev"] != env["payload"]["new_rev"]
+        || fs::read(&alias).expect("textbook output") != text.as_bytes()
+    {
+        problems.push("textbook alias changed layout or revision".to_owned());
     }
 
     // 2. Electrical content preserved: same devices, symbols, params, EM bindings.

@@ -202,7 +202,7 @@ rustschem auto-layout amp.rschem --style razavi --symmetry auto --route astar --
 
 Flags:
 
-- `--style razavi`
+- `--style razavi` is the default. `--style textbook` selects the same placement rules and preserves the canonical style and revision.
 - `--symmetry <auto|off>`: exact mirror placement of detected diff pairs and current mirrors.
 - `--route <astar|none>`
 - `--out`: may equal the input; the file is written atomically.
