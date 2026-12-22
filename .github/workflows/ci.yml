@@ -133,16 +133,13 @@ jobs:
         run: |
           set -euo pipefail
           export CARGO_TARGET_DIR="$PWD/.work/companions"
-          for module in RustSys RustSpice RustSim RustEMS RustRCX RustLVS RustEDA; do
-            dir="modules/$module"
+          for module in RustSys RustSpice RustSim RustEMS RustRCX RustLVS; do
             bin="${module,,}"
-            if [[ "$module" == RustEDA ]]; then
-              dir=apps
-              bin=rusteda-ams
-            fi
-            (cd "$dir" && cargo build --locked --release --bin "$bin")
+            (cd "modules/$module" && cargo build --locked --release --bin "$bin")
             install -D "$CARGO_TARGET_DIR/release/$bin" ".work/target/$module/release/$bin"
           done
+          (cd apps && cargo build --locked --release --no-default-features -p rusteda-ams --bin rusteda-ams)
+          install -D "$CARGO_TARGET_DIR/release/rusteda-ams" .work/target/RustEDA/release/rusteda-ams
           echo "$CARGO_TARGET_DIR/release" >> "$GITHUB_PATH"
 
       # The raw-file cross-checks need ngspice. The flagship recipes need a
