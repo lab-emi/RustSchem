@@ -394,7 +394,7 @@ rustschem adjoint lna.rschem --target 'db(s21)' --with-em --em-params L_g=params
 
 Payload: `mode` (`dc` or `em_chained_sp`), `dc_gradients` and `chained_em_gradients`, the latter
 giving `dS11`, `dS21`, the target derivative and the dB gradient per frequency. See
-[Simulators](simulators.md#chained-em-spice-adjoint) for the maths.
+[Simulators](simulators.md#chained-em--spice-adjoint) for the maths.
 
 ### `measure`
 
