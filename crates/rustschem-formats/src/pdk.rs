@@ -283,10 +283,14 @@ fn ancestor_dirs(relative: &str) -> Vec<PathBuf> {
         .ok()
         .map(|p| p.canonicalize().unwrap_or(p))
         .and_then(|p| p.parent().map(Path::to_path_buf));
+    // Keep the developer fallback for external Cargo target directories. A
+    // portable binary searches runtime locations only.
+    let build_dir = (option_env!("RUSTEDA_PORTABLE_BUILD") != Some("1"))
+        .then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     for start in env::current_dir()
         .into_iter()
         .chain(exe_dir)
-        .chain([PathBuf::from(env!("CARGO_MANIFEST_DIR"))])
+        .chain(build_dir)
     {
         for parent in start.ancestors() {
             let path = parent.join(relative);
