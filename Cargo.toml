@@ -32,7 +32,7 @@ rustschem-sim = { path = "crates/rustschem-sim" }
 rustschem-rf-synth = { path = "crates/rustschem-rf-synth" }
 rustschem-render = { path = "crates/rustschem-render" }
 rustschem-app = { path = "crates/rustschem-app" }
-rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "66f2a72f422b8f8d5ed8f8e33e73bf9a2988b77e", features = ["metal"] }
+rusteda-compute = { git = "https://github.com/lab-emi/RustEDA-Common.git", rev = "f971fb6ac93632764285c3dcee9e75edd0970cd7", features = ["metal"] }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 clap = { version = "=4.6.7", features = ["derive", "env"] }
 egui = { version = "=0.37.0", features = ["default_fonts"] }
